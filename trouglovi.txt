@@ -1,0 +1,131 @@
+void CGLRenderer::DrawPolygon(POINTF* points, POINTF* texCoords, int n)
+{
+	glColor3f(1, 1, 1);
+	glEnable(GL_TEXTURE_2D);
+
+	glBegin(GL_TRIANGLE_FAN);
+	{
+		glTexCoord2d(texCoords[0].x, texCoords[0].y);
+		glVertex2f(points[0].x, points[0].y);
+
+		for (int i = 1; i < n; i++)
+		{
+			glTexCoord2d(texCoords[i].x, texCoords[i].y);
+			glVertex2f(points[i].x, points[i].y);
+		}
+	}
+	glEnd();
+}//piramida sa n strana, osnova u ravni y = 0, vrh na (0, h, 0)
+//jedna normala po celoj strani -> ostre ivice, za razliku od DrawCone
+void CGLRenderer::DrawPyramid(float r, float h, int n)
+{
+	double step = 2 * PI / n;
+
+	//osnova
+	glNormal3f(0, -1, 0);
+	glBegin(GL_TRIANGLE_FAN);
+	{
+		glTexCoord2f(0.5, 0.5);
+		glVertex3f(0, 0, 0);
+		for (int i = 0; i <= n; i++)
+		{
+			double a = i * step;
+			double x = cos(a);
+			double z = sin(a);
+
+			glTexCoord2f(0.5 + 0.5 * x, 0.5 + 0.5 * z);
+			glVertex3f(r * x, 0, r * z);
+		}
+	}
+	glEnd();
+
+	//bocne strane
+	float nY = (float)(r * cos(step / 2));
+
+	glBegin(GL_TRIANGLES);
+	{
+		for (int i = 0; i < n; i++)
+		{
+			double a0 = i * step;
+			double a1 = (i + 1) * step;
+			double aM = (a0 + a1) / 2;
+
+			double s0 = (double)i / n;
+			double s1 = (double)(i + 1) / n;
+
+			float nx = (float)(h * cos(aM));
+			float nz = (float)(h * sin(aM));
+
+			glNormal3f(nx, nY, nz);
+
+			glTexCoord2f(s0, 0);
+			glVertex3f(r * (float)cos(a0), 0, r * (float)sin(a0));
+
+			glTexCoord2f((s0 + s1) / 2, 1);
+			glVertex3f(0, h, 0);
+
+			glTexCoord2f(s1, 0);
+			glVertex3f(r * (float)cos(a1), 0, r * (float)sin(a1));
+		}
+	}
+	glEnd();
+}//krov od 4 trougla nad pravougaonom osnovom, osnova u ravni y = 0, vrh na (0, hKrov, 0)
+void CGLRenderer::DrawRoof4(float w, float d, float hKrov)
+{
+	float wHalf = w / 2.0f;
+	float dHalf = d / 2.0f;
+
+	glBegin(GL_TRIANGLES);
+	{
+		//prednji
+		glNormal3f(0, dHalf, hKrov);
+		glVertex3f(-wHalf, 0, dHalf);
+		glVertex3f(wHalf, 0, dHalf);
+		glVertex3f(0, hKrov, 0);
+
+		//zadnji
+		glNormal3f(0, dHalf, -hKrov);
+		glVertex3f(wHalf, 0, -dHalf);
+		glVertex3f(-wHalf, 0, -dHalf);
+		glVertex3f(0, hKrov, 0);
+
+		//desni
+		glNormal3f(hKrov, wHalf, 0);
+		glVertex3f(wHalf, 0, dHalf);
+		glVertex3f(wHalf, 0, -dHalf);
+		glVertex3f(0, hKrov, 0);
+
+		//levi
+		glNormal3f(-hKrov, wHalf, 0);
+		glVertex3f(-wHalf, 0, -dHalf);
+		glVertex3f(-wHalf, 0, dHalf);
+		glVertex3f(0, hKrov, 0);
+	}
+	glEnd();
+}//jedan trougao, normala se racuna vektorskim proizvodom
+void CGLRenderer::DrawTriangle(float v0[], float v1[], float v2[], float t0[], float t1[], float t2[])
+{
+	float a[] = { v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2] };
+	float b[] = { v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2] };
+
+	float nx = a[1] * b[2] - a[2] * b[1];
+	float ny = a[2] * b[0] - a[0] * b[2];
+	float nz = a[0] * b[1] - a[1] * b[0];
+
+	float len = sqrt(nx * nx + ny * ny + nz * nz);
+	if (len > 0)
+	{
+		nx /= len;
+		ny /= len;
+		nz /= len;
+	}
+
+	glBegin(GL_TRIANGLES);
+	{
+		glNormal3f(nx, ny, nz);
+		glTexCoord2f(t0[0], t0[1]); glVertex3f(v0[0], v0[1], v0[2]);
+		glTexCoord2f(t1[0], t1[1]); glVertex3f(v1[0], v1[1], v1[2]);
+		glTexCoord2f(t2[0], t2[1]); glVertex3f(v2[0], v2[1], v2[2]);
+	}
+	glEnd();
+}
