@@ -1,0 +1,80 @@
+#pragma once
+#include "GL/gl.h"
+
+// ============================================================================
+//  UNIVERZALNI TEMPLATE - GLRenderer.h
+//  Obrisi ono sto ti zadatak ne trazi. Imena funkcija uskladi sa TEKSTOM!
+// ============================================================================
+
+class CGLRenderer
+{
+public:
+	CGLRenderer(void);
+	virtual ~CGLRenderer(void);
+
+	// --- obavezni kostur (dat u blanketu) ---
+	bool CreateGLContext(CDC* pDC);
+	void PrepareScene(CDC* pDC);
+	void Reshape(CDC* pDC, int w, int h);
+	void DrawScene(CDC* pDC);
+	void DestroyScene(CDC* pDC);
+
+	// --- sablonske pomocne ---
+	UINT LoadTexture(char* fileName);
+	void SetMaterial(float diffuse[]);
+	void SetMaterialEx(float diffuse[], float shininess, bool bEmissive);
+	void DrawAxes();
+
+	// --- biblioteka oblika ---
+	void DrawBox(float a, float b, float c);                       // kvadar, centar u KP
+	void DrawCubeFace(double a, UINT texID);                       // jedna strana u XY (z=0)
+	void DrawEnvCube(double a);                                    // okruzenje od 6 strana
+	void DrawRoller(float r, float h, int n, bool bHalf);          // valjak/pola valjka, centar u KP
+	void DrawCylinder(float r1, float r2, float h, int n, bool bCaps); // zarubljena kupa, baza u KP
+	void DrawTube(float r1, float r2, float h, int n);             // samo omotac
+	void DrawCone(float r, float h, int n);                        // puna kupa, vrh na +Y
+	void DrawDisk(double R, double h, int n);                      // disk (valjak male visine)
+	void DrawRing(double r1, double r2, double h, int n);          // disk sa rupom
+	void DrawTorus(float R, float r, int nR, int nr);              // torus u XZ ravni
+	void DrawSphere(float R, int nu, int nv, bool bInner);         // sfera spolja/iznutra
+	void DrawSeat(float w, float h, float d);                      // sediste (dve kutije)
+
+	// --- sklop (ime i parametri IZ TEKSTA ZADATKA) ---
+	void DrawObject(float r, float h, int n, float alpha, float beta,
+		float gamma, float slide, int nParts);
+
+	// --- kamera ---
+	void CalculatePosition();
+	void RotateView(double dXY, double dXZ);
+	void ZoomView(bool zoomIn);
+
+	// --- parametri animacije (ogranicenja IZ TEKSTA) ---
+	void ChangeAlpha(float d) { alpha += d; }
+	void ChangeBeta(float d) { beta += d;  if (beta > 45) beta = 45; if (beta < 0) beta = 0; }
+	void ChangeGamma(float d) { gamma += d; if (gamma > 15) gamma = 15; if (gamma < -15) gamma = -15; }
+	void ChangeSlide(float d) { slide += d; if (slide > 0.6f) slide = 0.6f; if (slide < 0) slide = 0; }
+	void ChangeParts(int d) { nParts += d; if (nParts > 8) nParts = 8; if (nParts < 4) nParts = 4; }
+
+protected:
+	HGLRC m_hrc;                    // OpenGL Rendering Context
+
+	UINT texA;                      // preimenuj po zadatku (texSator, texMetal...)
+	UINT texB;
+
+	// kamera
+	double eyex = 0, eyey = 0, eyez = 0;
+	double centerx = 0, centery = 0, centerz = 0;
+	double upx = 0, upy = 1, upz = 0;
+	double viewR = 8;               // rastojanje
+	double viewAngleXY = 15;        // elevacija (ogranicena na +-89)
+	double viewAngleXZ = 45;        // azimut
+
+	// parametri modela
+	float alpha = 0;
+	float beta = 0;
+	float gamma = 0;
+	float slide = 0;
+	int   nParts = 6;
+	int   n = 24;
+	bool  m_lightOn = true;
+};

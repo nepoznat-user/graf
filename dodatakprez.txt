@@ -1,0 +1,294 @@
+# DODATAK — ono što je SAMO u prezentacijama (nije bilo u blanketima)
+
+Izvor: RGV06 (Uvod), OpenGL – Pogled u 3D, Čas 3 (Osvetljenje), Čas 4 / CAS_04 (Teksture), 3D_FIGURE.
+Glavno pomagalo pokriva sve što se javljalo na rokovima. Ovo su teme koje profesor **obrađuje na vežbama** i može ih tražiti, a nijedan blanket ih nije imao.
+
+---
+
+## 1. POLJA TEMENA (vertex arrays) — najveći „rupa" u odnosu na blankete
+
+Ceo blok slajdova (RGV06 s.42–50, Čas 4 s.28–31). Ideja: umesto stotina `glVertex` poziva, podaci stoje u nizu, a OpenGL ih čita direktno.
+
+**Koraci (redosled je fiksan):**
+```cpp
+// 1) podaci
+GLfloat verts[]  = { /* x,y,z po temenu */ };
+GLfloat norms[]  = { /* nx,ny,nz */ };
+GLfloat texs[]   = { /* s,t */ };
+GLubyte indices[] = { 0,1,2,3,  4,5,6,7, ... };   // 6 strana * 4 temena = 24
+
+// 2) pokazivači na polja
+glVertexPointer(3, GL_FLOAT, 0, verts);   // size, type, stride, pointer
+glNormalPointer(GL_FLOAT, 0, norms);      // size NEMA (uvek 3)
+glTexCoordPointer(2, GL_FLOAT, 0, texs);
+
+// 3) aktiviranje
+glEnableClientState(GL_VERTEX_ARRAY);
+glEnableClientState(GL_NORMAL_ARRAY);
+glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+
+// 4) crtanje
+glDrawElements(GL_QUADS, 24, GL_UNSIGNED_BYTE, indices);
+// ili sekvencijalno:
+glDrawArrays(GL_QUADS, 0, 24);           // mode, first, count
+// ili teme po teme:
+glArrayElement(5);
+
+// 5) deaktiviranje
+glDisableClientState(GL_VERTEX_ARRAY);
+glDisableClientState(GL_NORMAL_ARRAY);
+glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+```
+
+**Interleaved (isprepletano) polje** — sve za jedno teme u jednom nizu `x y z nx ny nz s t`:
+```cpp
+GLfloat data[] = { x,y,z, nx,ny,nz, s,t,   ... };
+int stride = 8 * sizeof(GLfloat);         // rastojanje između dva uzastopna temena
+glVertexPointer  (3, GL_FLOAT, stride, data);
+glNormalPointer  (   GL_FLOAT, stride, data + 3);
+glTexCoordPointer(2, GL_FLOAT, stride, data + 6);
+```
+`stride = 0` znači „podaci su gusto pakovani, nema mešanja".
+
+**Zamke:**
+- `glEnableClientState` ≠ `glEnable`. To su dve različite funkcije za dve različite stvari.
+- Ako uključiš `GL_NORMAL_ARRAY` a ne postaviš `glNormalPointer` → pad ili smeće.
+- Kod kocke: **24 indeksa** (6 strana × 4 temena), ne 8 — jer svako teme ima **tri različite normale** (po jednu za svaku stranu koja se u njemu sastaje). Zato se temena ponavljaju. Isto važi i za teksturne koordinate.
+- `glDrawElements(mode, count, type, indices)` — `count` je broj **indeksa**, ne broj temena ni poligona.
+
+---
+
+## 2. ZADACI SA VEŽBI koji nisu bili na rokovima
+
+Ovo su bukvalno formulacije sa slajdova — velika šansa da se pojave u nekoj varijanti.
+
+### a) `DrawGrid(double dSize, int nSteps)` — mreža u ravni XZ oko koordinatnog početka
+```cpp
+void CGLRenderer::DrawGrid(double dSize, int nSteps)
+{
+    double half = dSize / 2;
+    double step = dSize / nSteps;
+
+    glPushAttrib(GL_ENABLE_BIT | GL_CURRENT_BIT);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_TEXTURE_2D);
+    glColor3f(0.5f, 0.5f, 0.5f);
+
+    glBegin(GL_LINES);
+    for (int i = 0; i <= nSteps; i++)
+    {
+        double p = -half + i * step;
+        glVertex3d(p, 0, -half);  glVertex3d(p, 0, half);   // linije duž Z
+        glVertex3d(-half, 0, p);  glVertex3d(half, 0, p);   // linije duž X
+    }
+    glEnd();
+    glPopAttrib();
+}
+```
+
+### b) `DrawWall(double sizeX, double sizeY, int repX, int repY)` — zid sa ponavljanjem teksture
+```cpp
+void CGLRenderer::DrawWall(double sizeX, double sizeY, int repX, int repY)
+{
+    double xH = sizeX / 2, yH = sizeY / 2;
+    glBegin(GL_QUADS);
+    {
+        glNormal3f(0, 0, 1);
+        glTexCoord2f(0,    0);    glVertex3f(-xH, -yH, 0);
+        glTexCoord2f(repX, 0);    glVertex3f( xH, -yH, 0);
+        glTexCoord2f(repX, repY); glVertex3f( xH,  yH, 0);
+        glTexCoord2f(0,    repY); glVertex3f(-xH,  yH, 0);
+    }
+    glEnd();
+}
+```
+**Ključ:** ponavljanje se postiže **teksturnim koordinatama > 1** uz `GL_TEXTURE_WRAP_S/T = GL_REPEAT`. Sa `GL_CLAMP` dobiješ razvučenu ivicu umesto pločica.
+
+### c) `DrawRobot()` — cela figura SAMO od jediničnih kocki
+Klasičan zadatak sa vežbi (Pogled u 3D, s.34). Princip: `DrawCube(1.0)` + `glScalef` za dimenzije.
+```cpp
+void CGLRenderer::DrawRobot()
+{
+    // TRUP
+    glPushMatrix();
+    {
+        glTranslatef(0, 3, 0);
+        glScalef(2.0f, 3.0f, 1.0f);     // jedinična kocka -> kvadar 2x3x1
+        DrawCube(1.0);
+    }
+    glPopMatrix();
+
+    // GLAVA
+    glPushMatrix();
+    {
+        glTranslatef(0, 5.2f, 0);
+        glScalef(1.0f, 1.0f, 1.0f);
+        DrawCube(1.0);
+    }
+    glPopMatrix();
+
+    // LEVA RUKA — rotira se oko RAMENA, ne oko svog centra!
+    glPushMatrix();
+    {
+        glTranslatef(-1.3f, 4.5f, 0);   // 3. postavi rame
+        glRotatef(angRame, 0, 0, 1);    // 2. zarotiraj oko ramena
+        glTranslatef(0, -1.0f, 0);      // 1. spusti kocku da joj je VRH u zglobu
+        glScalef(0.5f, 2.0f, 0.5f);
+        DrawCube(1.0);
+    }
+    glPopMatrix();
+    // ... desna ruka (+1.3f), noge analogno oko kuka
+}
+```
+**Zamka koja se ovde uvek pravi:** `glScalef` menja i normale → obavezno `glEnable(GL_NORMALIZE)`. I: skaliranje se **nasleđuje** na sve nizvodno, zato svaki deo mora biti u svom `glPushMatrix/glPopMatrix`, inače se sledeći deo iskrivi.
+
+**Pravilo rotacije oko zgloba (rame, kuk, lakat):** `translate(zglob) → rotate(ugao) → translate(-pola dužine) → crtaj`. Čita se odozdo nagore.
+
+---
+
+## 3. PROJEKCIJE — potpuna slika (Pogled u 3D, s.21–31)
+
+**Taksonomija:** planarne geometrijske projekcije → paralelne (ortografske: gornja/prednja/bočna, aksonometrijske: izometrijska; oblique: cavalier, cabinet) i perspektivne (sa jednom, dve ili tri tačke nedogleda).
+
+```cpp
+glOrtho(left, right, bottom, top, near, far);    // paralelna: čuva dužine i paralelnost
+glFrustum(left, right, bottom, top, near, far);  // perspektiva, ručno zadata zarubljena piramida
+gluPerspective(fovy, aspect, near, far);         // perspektiva preko ugla vidnog polja
+```
+- `glOrtho` — udaljeni objekti se **ne smanjuju**; koristi se za tehničke crteže, 2D.
+- `glFrustum` — može biti **asimetrična** (za stereo/off-axis); `gluPerspective` je uvek simetrična.
+- **FOV kao objektiv:** 15 mm ≈ 100°, 28–35 mm ≈ 54–75° (širokougaono), 48 mm ≈ ljudski vid, >50 mm telefoto. `fovy = 45°` je „normalan" pogled — zato ga tekst uvek traži.
+- **Aspekt viewport-a MORA biti jednak aspektu iz `gluPerspective`**, inače se slika izobliči. Zato `(double)w/h`.
+
+**Matrice (s.9–16):**
+- Sve su 4×4 i u OpenGL-u se čuvaju **po kolonama** (`double M[16]`, element `m[i][j]` je na `M[j*4+i]`).
+- `glLoadMatrixf(M)` (postavi), `glMultMatrixf(M)` (pomnoži tekuću zdesna).
+- `glMultMatrixf(N); glMultMatrixf(M); glMultMatrixf(L); glVertex3f(v);` daje `N·(M·(L·v))` — **poslednje napisana transformacija se prva primenjuje na teme.** To je isto pravilo kao za `glTranslate/glRotate`.
+- Tri matrice se biraju sa `glMatrixMode`: `GL_MODELVIEW`, `GL_PROJECTION`, `GL_TEXTURE`.
+
+---
+
+## 4. TEKSTURE — dodaci iz Časa 4
+
+**`glTexEnv` — kompletna tabela režima:**
+| Režim | Šta radi |
+|---|---|
+| `GL_REPLACE` | boja fragmenta se **potpuno zamenjuje** teksturom (svetlo se ignoriše) |
+| `GL_MODULATE` | boja fragmenta se **množi** teksturom (tekstura + osvetljenje) ← podrazumevani izbor |
+| `GL_DECAL` | mešanje boje fragmenta i teksture prema **alfa kanalu teksture** |
+| `GL_BLEND` | mešanje sa bojom zadatom preko `GL_TEXTURE_ENV_COLOR` |
+
+**Tipovi tekstura:** 1D (jedna koordinata `s`, npr. gradijent/paleta), 2D (`s,t`), 3D (`s,t,r`, volumen). Cube map (`GL_TEXTURE_CUBE_MAP`) postoji kao target u `glBindTexture`.
+
+**Ručno zadavanje mipmapa (alternativa `gluBuild2DMipmaps`):**
+```cpp
+glTexImage2D(GL_TEXTURE_2D, 0, 3, sizeX,   sizeY,   0, GL_RGB, GL_UNSIGNED_BYTE, data0);
+glTexImage2D(GL_TEXTURE_2D, 1, 3, sizeX/2, sizeY/2, 0, GL_RGB, GL_UNSIGNED_BYTE, data1);
+glTexImage2D(GL_TEXTURE_2D, 2, 3, sizeX/4, sizeY/4, 0, GL_RGB, GL_UNSIGNED_BYTE, data2);
+// ... do 1x1
+```
+Kod `glTexImage2D` dimenzije **moraju biti stepen dvojke**; `gluBuild2DMipmaps` sam normalizuje dimenzije. Ako mipmapa nije kompletna a MIN_FILTER traži mipmape → **OpenGL automatski isključi teksturisanje** (dobiješ belo).
+
+**Učitavanje preko AUX (starija varijanta, ako nema `DImage`):**
+```cpp
+#include <GL\glaux.h>
+#pragma comment(lib, "glaux.lib")
+AUX_RGBImageRec* img = auxDIBImageLoad(L"tekstura.bmp");
+// img->data (pikseli), img->sizeX, img->sizeY
+gluBuild2DMipmaps(GL_TEXTURE_2D, 3, img->sizeX, img->sizeY, GL_RGB, GL_UNSIGNED_BYTE, img->data);
+```
+AUX radi **samo sa BMP**. `DImage` (koji koriste blanketi) radi i sa jpg/png.
+
+**Kombinacije WRAP-a** (slajd s.25) — S i T se podešavaju **nezavisno**: CLAMP/CLAMP, REPEAT/CLAMP, CLAMP/REPEAT, REPEAT/REPEAT. Npr. omotač valjka: `S = REPEAT` (obavija se), `T = CLAMP` (ne sme da se ponavlja po visini).
+
+---
+
+## 5. OSVETLJENJE — dodaci iz Časa 3
+
+**Podrazumevane vrednosti materijala** (korisno da znaš šta dobijaš ako nešto ne postaviš):
+| Parametar | Podrazumevano | Napomena |
+|---|---|---|
+| `GL_AMBIENT` | (0.2, 0.2, 0.2, 1.0) | |
+| `GL_DIFFUSE` | (0.8, 0.8, 0.8, 1.0) | |
+| `GL_SPECULAR` | (0.0, 0.0, 0.0, 1.0) | **nema odsjaja dok ga ne postaviš** |
+| `GL_SHININESS` | 0.0 | |
+| `GL_EMISSION` | (0.0, 0.0, 0.0, 1.0) | |
+
+Na **providnost utiče samo alfa difuzione komponente**.
+
+**Skraćenica:** `glMaterialfv(GL_FRONT, GL_AMBIENT_AND_DIFFUSE, boja)` postavlja obe odjednom.
+
+**Efekat odsjaja po vrednosti shininess:** `s = 8` (široka mutna mrlja) → `s = 64` (srednje) → `s = 128` (mala oštra tačka, „mokro/metalno").
+
+**Redosled koraka za scenu sa osvetljenjem (s.4)** — dobar redosled i za ispit:
+1. definisati **normale** u svim temenima,
+2. definisati **materijale** objekata,
+3. definisati **model osvetljenja** (globalni ambient, local viewer, two-side),
+4. kreirati, aktivirati i postaviti **izvore svetlosti**.
+
+**Jednačina osvetljenja** (s.28) — dobro je znati redosled sabiraka, pomaže kad debug-uješ:
+```
+boja temena = emission_materijala
+            + ambient_globalni · ambient_materijala
+            + Σ (1/(kc + kl·d + kq·d²)) · spot_efekat ·
+              [ ambient_svetla·ambient_mat
+              + max(L·n, 0)·diffuse_svetla·diffuse_mat
+              + max(s·n, 0)^shininess ·specular_svetla·specular_mat ]
+```
+Ako ti je objekat crn: ili je `L·n < 0` (normala okrenuta od svetla), ili su sve komponente materijala nule.
+
+**Do 8 izvora:** `GL_LIGHT0` … `GL_LIGHT7`, inicijalno svi isključeni.
+
+**`GL_SPOT_CUTOFF` mora biti u opsegu [0, 90]** da bi kupa postojala; vrednost **180** znači „nije reflektor" (svetli u svim pravcima) i to je podrazumevano. Ugao kupe je **2× cutoff**.
+
+**Normale parametarskih površi (s.10)** — kad površ nije standardno telo:
+```
+V(s,t) = (X(s,t), Y(s,t), Z(s,t))
+n = (∂V/∂s) × (∂V/∂t)      pa normalizuj
+```
+Parcijalni izvodi daju tangente, njihov vektorski proizvod je normala. Za poligon: `N = (V1 − V0) × (V2 − V0)`.
+
+---
+
+## 6. SITNICE IZ UVODA (RGV06)
+
+**Koordinatni sistem:** desni — X udesno, Y naviše, **Z ka posmatraču**. Inicijalno je posmatrač u koordinatnom početku i gleda u pravcu **negativne Z ose**.
+
+**Sintaksa imena funkcija:** `glColor3f` = prefiks `gl` + naziv + **broj parametara (3)** + **tip (f = float)** + opciono `v` (vektor).
+Tipovi: `b` (byte), `s` (short), `i` (int), `f` (float), `d` (double), `ub/us/ui` (unsigned). `glColor3fv(niz)` umesto `glColor3f(r,g,b)`.
+Konstante: sve velikim slovima, prefiks `GL_`, reči spojene donjom crtom.
+
+**Svi tipovi primitiva:**
+`GL_POINTS` · `GL_LINES` · `GL_LINE_STRIP` (polilinija) · `GL_LINE_LOOP` (zatvorena) · `GL_TRIANGLES` · `GL_TRIANGLE_STRIP` · `GL_TRIANGLE_FAN` · `GL_QUADS` · `GL_QUAD_STRIP` · `GL_POLYGON`
+
+**Važno upozorenje sa slajda 38:** **nekonveksne figure se ne iscrtavaju pravilno** sa `GL_POLYGON` / `GL_TRIANGLE_FAN`. Ako imaš konkavan profil — razbij ga na konveksne delove ili na trouglove ručno. (Ovo direktno pogađa zadatke tipa „bager" i „lopatica".)
+
+**Senčenje:**
+```cpp
+glShadeModel(GL_SMOOTH);   // Gouraud - boja se interpolira između temena (podrazumevano)
+glShadeModel(GL_FLAT);     // cela primitiva u boji poslednjeg temena - vidi se fasetiranje
+```
+
+**Biblioteke i zaglavlja:** `opengl32.lib`, `glu32.lib`, po potrebi `glaux.lib`, `glut32.lib`; zaglavlja `gl.h`, `glu.h`, `glaux.h`, `glut.h`.
+```cpp
+#pragma comment(lib, "opengl32.lib")
+#pragma comment(lib, "glu32.lib")
+```
+
+**Poruke koje CGLView mora da obrađuje** (ako blanket nije kompletan):
+`WM_CREATE` → `CreateGLContext` + `PrepareScene` · `WM_SIZE` → `Reshape` · `WM_DESTROY` → `DestroyScene` · `WM_ERASEBKGND` → **vrati TRUE** (da Windows ne briše pozadinu i pravi treperenje) · `OnDraw` → `DrawScene` · `WM_KEYDOWN` → `OnKeyDown` + `Invalidate()`.
+
+---
+
+## 7. ŠTA OD OVOGA ZAISTA UČITI
+
+| Prioritet | Tema | Zašto |
+|---|---|---|
+| **visok** | `DrawRobot` princip (jedinična kocka + `glScalef` + rotacija oko zgloba) | isti obrazac kao svaki sklop na rokovima |
+| **visok** | nekonveksni poligoni se ne crtaju pravilno | direktno pravi bagove u zadacima sa profilima |
+| **visok** | `GL_REPEAT` + koordinate > 1 za ponavljanje (`DrawWall`) | traži se često |
+| srednji | `glOrtho` / `glFrustum` kao alternative | ako tekst traži paralelnu projekciju |
+| srednji | podrazumevane vrednosti materijala, `GL_AMBIENT_AND_DIFFUSE` | brže pisanje, razumevanje „zašto nema odsjaja" |
+| srednji | `DrawGrid` | pomoćno za orijentaciju dok razvijaš |
+| nizak | polja temena (`glDrawElements`) | nijedan rok ih nije tražio, ali su na vežbama |
+| nizak | AUX učitavanje, ručne mipmape, 1D/3D teksture | postoji `DImage`, neće se tražiti |

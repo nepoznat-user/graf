@@ -1,0 +1,1259 @@
+# OpenGL — POMAGALO ZA ISPIT (Računarska grafika, EF Niš)
+
+Sve je izvučeno iz blanketa 2015–2026 (Zemlja, Vetrenjača, Zupčanik, Svemirski brod, Bager, Pauk, Lampa, Cvet, Privezak, Ringišpil, Panoramski točak, Svetionik, Vrteška).
+Cilj: **prepoznaš stavku iz teksta → nađeš šablon → zameniš brojeve.**
+
+---
+
+## 0. MAPA ISPITA — stavka u tekstu ⇒ šta se piše
+
+| Tekst zadatka kaže | Bodovi (tipično) | Šta pišeš |
+|---|---|---|
+| „Dopuniti PrepareScene/DrawScene/Reshape… FOV=45°, pozadina crna“ | 3 | §3, §4, §5 |
+| „UINT LoadTexture(char\*)… obrisati u DestroyScene“ | 4 | §7, §6 |
+| „SetMaterial(float diffuse[])… ambijentalna pola difuzione, odsjaj 64“ | 3 | §8 |
+| „DrawRoller / DrawCylinder / valjak, centar u koord. početku“ | 7–10 | §11.4 |
+| „disk sa rupom / prsten r1, r2“ | 5 | §11.7 |
+| „torus R, r, nR, nr“ | 7 | §11.9 |
+| „kutija / sedište / kabina“ | 4 | §11.2, §11.11 |
+| „sfera / lopta / nebo“ | 7 | §11.10 |
+| „kupa / krov“ | 5–7 | §11.5 |
+| „cela figura (sklop)“ | 5 | §14 |
+| „cela scena + svetlo + tasteri“ | 5 | §5, §9, §10 |
+
+**Redosled rada na ispitu:** kontekst (dat) → PrepareScene/Reshape → jedna primitiva → probaj da je vidiš → ostale primitive → sklop → svetlo/tekstura → tasteri.
+Nikad ne piši ceo projekat pa tek onda kompajliraj. *Projekat koji ne prikazuje ništa se ne ocenjuje.*
+
+---
+
+## 1. SKELET KLASE (GLRenderer.h)
+
+```cpp
+#pragma once
+#include "GL/gl.h"
+
+class CGLRenderer
+{
+public:
+    CGLRenderer(void);
+    virtual ~CGLRenderer(void);
+
+    bool CreateGLContext(CDC* pDC);
+    void PrepareScene(CDC* pDC);
+    void Reshape(CDC* pDC, int w, int h);
+    void DrawScene(CDC* pDC);
+    void DestroyScene(CDC* pDC);
+
+    UINT LoadTexture(char* fileName);
+    void SetMaterial(float diffuse[]);
+
+    // --- primitive (ubaci samo one koje zadatak traži) ---
+    void DrawBox(float a, float b, float c);
+    void DrawRoller(float r, float h, int n, bool bHalf);
+    void DrawCylinder(float r1, float r2, float h, int n, bool bCaps);
+    void DrawCone(float r, float h, int n);
+    void DrawDisk(double R, double h, int n);
+    void DrawRing(double r1, double r2, double h, int n);
+    void DrawTorus(float R, float r, int nR, int nr);
+    void DrawSphere(float R, int nu, int nv, bool bInner);
+
+    // --- sklop ---
+    void DrawObject(/* dimenzije + uglovi */);
+
+    // --- kamera ---
+    void CalculatePosition();
+    void RotateView(double dXY, double dXZ);
+    void ZoomView(bool zoomIn);
+
+    // --- parametri animacije: inline setteri sa ograničenjima ---
+    void ChangeAlpha(float d) { alpha += d; }
+    void ChangeBeta(float d)  { beta += d; if (beta > 45) beta = 45; if (beta < 0) beta = 0; }
+    void ChangeSeats(int d)   { nSeats += d; if (nSeats > 8) nSeats = 8; if (nSeats < 4) nSeats = 4; }
+
+protected:
+    HGLRC m_hrc;                     // OpenGL Rendering Context
+    UINT  texA, texB;                // ID-jevi tekstura
+
+    double eyex = 0, eyey = 0, eyez = 0;
+    double centerx = 0, centery = 0, centerz = 0;
+    double upx = 0, upy = 1, upz = 0;
+    double viewR = 8;                // rastojanje kamere
+    double viewAngleXY = 15;         // elevacija (gore-dole)
+    double viewAngleXZ = 45;         // azimut (levo-desno)
+
+    float alpha = 0, beta = 0, gamma = 0, slide = 0;
+    int   nSeats = 6, n = 24;
+};
+```
+
+**Zamke:**
+- Sve članice inicijalizuj **u deklaraciji** (`= 0`) — inače ti je kamera u (0,0,0) i vidiš crno.
+- `HGLRC m_hrc;` mora ostati; ostalo dodaješ.
+- Ako u .h koristiš `GLuint`, dodaj `#include "GL/gl.h"` **iznad** klase. `UINT` (Windows tip) ne traži include — zato je u većini blanketa `UINT`.
+
+---
+
+## 2. CreateGLContext — uvek ISTO (već je dato u blanketu)
+
+```cpp
+bool CGLRenderer::CreateGLContext(CDC* pDC)
+{
+    PIXELFORMATDESCRIPTOR pfd;
+    memset(&pfd, 0, sizeof(PIXELFORMATDESCRIPTOR));
+    pfd.nSize      = sizeof(PIXELFORMATDESCRIPTOR);
+    pfd.nVersion   = 1;
+    pfd.dwFlags    = PFD_DOUBLEBUFFER | PFD_SUPPORT_OPENGL | PFD_DRAW_TO_WINDOW;
+    pfd.iPixelType = PFD_TYPE_RGBA;
+    pfd.cColorBits = 32;
+    pfd.cDepthBits = 24;                 // BEZ ovoga nema Z-bafera → figura "kroz sebe"
+    pfd.iLayerType = PFD_MAIN_PLANE;
+
+    int nPixelFormat = ChoosePixelFormat(pDC->m_hDC, &pfd);
+    if (nPixelFormat == 0) return false;
+    if (!SetPixelFormat(pDC->m_hDC, nPixelFormat, &pfd)) return false;
+
+    m_hrc = wglCreateContext(pDC->m_hDC);
+    if (!m_hrc) return false;
+    return true;
+}
+```
+
+`PFD_DOUBLEBUFFER` ⇒ obavezan `SwapBuffers` u DrawScene. `cDepthBits=24` ⇒ smeš `glEnable(GL_DEPTH_TEST)`.
+
+---
+
+## 3. PrepareScene — jednokratna inicijalizacija
+
+```cpp
+void CGLRenderer::PrepareScene(CDC* pDC)
+{
+    wglMakeCurrent(pDC->m_hDC, m_hrc);
+    //---------------------------------
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);   // boja pozadine (tekst kaže koja!)
+    glEnable(GL_DEPTH_TEST);                // Z-bafer
+    glEnable(GL_NORMALIZE);                 // normale ostaju jedinične i posle glScalef
+    glShadeModel(GL_SMOOTH);                // GL_FLAT = fasetirano
+
+    glEnable(GL_LIGHTING);
+    glEnable(GL_LIGHT0);
+
+    float globalAmbient[] = { 0.2f, 0.2f, 0.2f, 1.0f };
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, globalAmbient);
+    glLightModeli(GL_LIGHT_MODEL_LOCAL_VIEWER, GL_TRUE);
+    glLightModeli(GL_LIGHT_MODEL_TWO_SIDE, GL_TRUE);   // ako se gleda i unutrašnjost
+
+    texA = LoadTexture((char*)"sator.png");
+    texB = LoadTexture((char*)"metal.jpg");
+    glEnable(GL_TEXTURE_2D);
+
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);  // samo ako ima providnosti
+    //---------------------------------
+    wglMakeCurrent(NULL, NULL);
+}
+```
+
+**Šta ide gde:**
+| Ide u PrepareScene | Ide u DrawScene |
+|---|---|
+| `glClearColor`, `glEnable(...)`, `glShadeModel` | `glClear`, `glLoadIdentity` |
+| učitavanje tekstura (`LoadTexture`) | `gluLookAt` |
+| boje svetla (`GL_AMBIENT/DIFFUSE/SPECULAR`), cutoff, exponent, atenuacija | **`GL_POSITION` i `GL_SPOT_DIRECTION`** |
+| light model | `glBindTexture`, `SetMaterial`, crtanje |
+
+**Zašto:** `glLightfv(..., GL_POSITION, ...)` se **množi tekućom MODELVIEW matricom u trenutku poziva**. U PrepareScene je matrica nedefinisana → svetlo završi negde. Boje svetla se ne transformišu → smeju u PrepareScene.
+
+**Zamke:**
+- `glEnable(GL_TEXTURE_2D)` bez ijedne učitane teksture ⇒ svi objekti **beli/crni**.
+- Zaboravljen `GL_DEPTH_TEST` ⇒ zadnje strane preko prednjih.
+- Zaboravljen `GL_NORMALIZE` + `glScalef` ⇒ pogrešno osvetljenje.
+
+---
+
+## 4. Reshape — projekcija
+
+```cpp
+void CGLRenderer::Reshape(CDC* pDC, int w, int h)
+{
+    wglMakeCurrent(pDC->m_hDC, m_hrc);
+    //---------------------------------
+    if (h == 0) h = 1;                       // zaštita od deljenja nulom
+    glViewport(0, 0, w, h);
+
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    gluPerspective(45, (double)w / h, 0.1, 2000);   // FOV, aspect, near, far
+
+    glMatrixMode(GL_MODELVIEW);              // OBAVEZAN povratak!
+    //---------------------------------
+    wglMakeCurrent(NULL, NULL);
+}
+```
+
+**Parametri `gluPerspective(fovy, aspect, zNear, zFar)`:**
+- `fovy` — vertikalni ugao vidnog polja u stepenima. Tekst obično kaže „FOV = 45°“.
+- `aspect` — **mora `(double)w/h`**, inače celobrojno deljenje → 1 ili 0 → izobličena/prazna slika.
+- `zNear > 0` uvek. Preveliki odnos `zFar/zNear` (npr. 0.001 : 10000) ⇒ z-fighting.
+
+**Alternative:**
+```cpp
+glFrustum(-1, 1, -1, 1, 1, 100);                        // perspektiva, ručno
+glOrtho(-10, 10, -10, 10, -100, 100);                   // paralelna projekcija
+gluOrtho2D(0, w, 0, h);                                 // 2D
+glViewport(0, 0, w/2, h);                               // samo leva polovina prozora
+```
+
+---
+
+## 5. DrawScene — jedan frejm
+
+```cpp
+void CGLRenderer::DrawScene(CDC* pDC)
+{
+    wglMakeCurrent(pDC->m_hDC, m_hrc);
+    //---------------------------------
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+
+    // 1) KAMERA
+    gluLookAt(eyex, eyey, eyez, centerx, centery, centerz, upx, upy, upz);
+
+    // 2) SVETLO (posle gluLookAt → fiksirano za scenu)
+    float lightPos[] = { 0.0f, 1.9f, 0.0f, 1.0f };
+    float lightDir[] = { 0.0f, -1.0f, 0.0f };
+    glLightfv(GL_LIGHT0, GL_POSITION, lightPos);
+    glLightfv(GL_LIGHT0, GL_SPOT_DIRECTION, lightDir);
+    glLightf (GL_LIGHT0, GL_SPOT_CUTOFF, 60.0f);
+
+    // 3) OKRUŽENJE (prostorija/nebo) — gleda se IZNUTRA
+    float zelena[] = { 0.7f, 1.0f, 0.7f, 1.0f };
+    SetMaterial(zelena);
+    glBindTexture(GL_TEXTURE_2D, texA);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_FRONT);          // odbaci prednje → vidiš unutrašnjost
+    DrawRoller(5.0f, 4.0f, 24, false);
+    glCullFace(GL_BACK);           // vrati podrazumevano
+    glDisable(GL_CULL_FACE);
+
+    // 4) GLAVNI OBJEKAT
+    glPushMatrix();
+    {
+        glTranslatef(0, -2.0f, 0.5f);   // „na podu, 10% poluprečnika po Z“
+        DrawObject(/* ... */);
+    }
+    glPopMatrix();
+
+    glFlush();
+    SwapBuffers(pDC->m_hDC);
+    //---------------------------------
+    wglMakeCurrent(NULL, NULL);
+}
+```
+
+**`gluLookAt(eyeX,eyeY,eyeZ, centerX,centerY,centerZ, upX,upY,upZ)`** — oko, tačka u koju gleda, vektor „gore“ (skoro uvek `0,1,0`).
+Zamka: ako je `eye == center` ⇒ crno. Ako je `up` paralelno pravcu gledanja (elevacija ±90°) ⇒ slika se prevrne → zato se elevacija **ograničava na ±89°**.
+
+**`glFlush()` vs `SwapBuffers()`** — `glFlush` samo tera komande da se izvrše; `SwapBuffers` menja bafere i tek tada se vidi slika. Kod `PFD_DOUBLEBUFFER` oba idu, tim redom.
+
+---
+
+## 6. DestroyScene
+
+```cpp
+void CGLRenderer::DestroyScene(CDC* pDC)
+{
+    wglMakeCurrent(pDC->m_hDC, m_hrc);
+    //---------------------------------
+    glDeleteTextures(1, &texA);
+    glDeleteTextures(1, &texB);
+    // ili odjednom: UINT t[2] = {texA, texB}; glDeleteTextures(2, t);
+    //---------------------------------
+    wglMakeCurrent(NULL, NULL);
+    if (m_hrc) { wglDeleteContext(m_hrc); m_hrc = NULL; }
+}
+```
+Tekst skoro uvek eksplicitno traži „Teksture obrisati u DestroyScene()“ — to su gotovi bodovi, ne zaboravi.
+
+---
+
+## 7. LoadTexture — sve varijante
+
+```cpp
+UINT CGLRenderer::LoadTexture(char* fileName)
+{
+    UINT texID;
+    DImage img;
+    img.Load(CString(fileName));
+
+    if (img.Width() == 0 || img.Height() == 0)
+        AfxMessageBox(CString("Tekstura nije ucitana! ") + fileName);
+
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);          // poravnanje redova u memoriji
+
+    glGenTextures(1, &texID);                       // rezerviši ID
+    glBindTexture(GL_TEXTURE_2D, texID);            // aktiviraj ga
+
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+
+    glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+
+    gluBuild2DMipmaps(GL_TEXTURE_2D, GL_RGBA, img.Width(), img.Height(),
+                      GL_BGRA_EXT, GL_UNSIGNED_BYTE, img.GetDIBBits());
+    return texID;
+}
+```
+
+**Parametri, redom:**
+
+| Poziv | Vrednosti | Kada koju |
+|---|---|---|
+| `GL_TEXTURE_WRAP_S/T` | `GL_REPEAT` / `GL_CLAMP` | REPEAT kad koordinate izlaze iz [0,1] (pod, omotač, `glScalef` teksture). CLAMP kad je slika logo/etiketa i ne sme da se ponavlja. |
+| `GL_TEXTURE_MAG_FILTER` | `GL_LINEAR` / `GL_NEAREST` | LINEAR = glatko, NEAREST = pikselizovano. **MAG ne sme mipmap vrednost!** |
+| `GL_TEXTURE_MIN_FILTER` | `GL_LINEAR`, `GL_NEAREST`, `GL_LINEAR_MIPMAP_LINEAR`… | mipmap varijanta samo ako si stvarno generisao mipmape (`gluBuild2DMipmaps`), inače **bela tekstura**. |
+| `GL_TEXTURE_ENV_MODE` | `GL_MODULATE` / `GL_REPLACE` / `GL_DECAL` / `GL_BLEND` | MODULATE = tekstura × boja/osvetljenje (traži se u 99% zadataka). REPLACE = tekstura sama, ignoriše svetlo. |
+
+**`gluBuild2DMipmaps(target, internalFormat, w, h, format, type, data)`** — pravi sve nivoe mipmapa; radi i kad dimenzije nisu stepen dvojke.
+Alternativa: `glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, bits)` — tada MIN_FILTER **mora** biti `GL_LINEAR`/`GL_NEAREST`.
+`GL_BGRA_EXT` jer Windows DIB čuva piksele obrnutim redosledom kanala — sa `GL_RGBA` dobiješ zamenjene crvenu i plavu.
+
+**Zamke:**
+- Fajl mora biti u radnom direktorijumu projekta (pored `.vcxproj`), ne u Debug/.
+- `LoadTexture` se sme zvati **samo unutar `wglMakeCurrent`** bloka (tj. iz PrepareScene).
+- Kad je uključeno osvetljenje, `glColor3f` **ne radi** — tekstura se u MODULATE množi *materijalom*. Ako baš hoćeš boju:
+  ```cpp
+  glEnable(GL_COLOR_MATERIAL);
+  glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
+  glColor3f(1, 1, 1);
+  ...
+  glDisable(GL_COLOR_MATERIAL);
+  ```
+
+**Ponavljanje teksture bez diranja koordinata (teksturna matrica):**
+```cpp
+glMatrixMode(GL_TEXTURE);
+glPushMatrix();
+glLoadIdentity();
+glScalef(8.0f, 8.0f, 1.0f);      // 8×8 pločica
+glMatrixMode(GL_MODELVIEW);      // OBAVEZAN povratak pre crtanja
+   ... crtanje poda ...
+glMatrixMode(GL_TEXTURE);
+glPopMatrix();
+glMatrixMode(GL_MODELVIEW);
+```
+
+---
+
+## 8. Materijali
+
+**Standardna tražena varijanta** („difuziona = diffuse, ambijentalna = pola difuzione, spekularna bela, odsjaj 64, bez emisije“):
+```cpp
+void CGLRenderer::SetMaterial(float diffuse[])
+{
+    float ambient[]  = { diffuse[0]/2, diffuse[1]/2, diffuse[2]/2, 1.0f };
+    float specular[] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    float emission[] = { 0.0f, 0.0f, 0.0f, 1.0f };
+
+    glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE,  diffuse);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT,  ambient);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, specular);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, emission);
+    glMaterialf (GL_FRONT_AND_BACK, GL_SHININESS, 64.0f);
+}
+```
+
+**Varijanta sa emisijom i promenljivim odsjajem** (svetionik — sijalica koja „gori“):
+```cpp
+void CGLRenderer::SetMaterial(float diffuse[], float shininess, bool bEmissive)
+{
+    float amb[]  = { diffuse[0]*0.25f, diffuse[1]*0.25f, diffuse[2]*0.25f, 1.0f };
+    float spec[] = { 1,1,1,1 };
+    float emis[] = { 0,0,0,1 };
+    if (bEmissive) { emis[0]=diffuse[0]*0.8f; emis[1]=diffuse[1]*0.8f; emis[2]=diffuse[2]*0.8f; }
+    ...
+}
+```
+
+**Fiksni metal** (bez argumenata, kad tekst kaže „metalni materijal“):
+```cpp
+float amb[]  = {0.25f,0.25f,0.25f,1}; 
+float diff[] = {0.60f,0.60f,0.65f,1};
+float spec[] = {0.95f,0.95f,0.95f,1};
+glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 64.0f);
+```
+
+**Značenje komponenti:**
+- `GL_AMBIENT` — boja u senci (množi se ambijentalnim svetlom).
+- `GL_DIFFUSE` — „prava“ boja objekta.
+- `GL_SPECULAR` + `GL_SHININESS` (0–128) — odsjaj; veće = manja i oštrija tačka sjaja.
+- `GL_EMISSION` — objekat sam svetli (ne osvetljava druge!). **Uvek ga vrati na 0** posle svetlećeg objekta, inače ti cela scena sija.
+- 4. komponenta = alfa; `< 1` + `GL_BLEND` = providno.
+
+**Lice:** `GL_FRONT`, `GL_BACK`, `GL_FRONT_AND_BACK`. Ako gledaš unutrašnjost objekta (prostorija), koristi `GL_FRONT_AND_BACK` + `glLightModeli(GL_LIGHT_MODEL_TWO_SIDE, GL_TRUE)`.
+
+---
+
+## 9. OSVETLJENJE — tri scenarija (najčešća zamka na ispitu)
+
+`glLightfv(GL_LIGHT0, GL_POSITION, p)` transformiše `p` **tekućom MODELVIEW matricom**. Zato je jedino bitno **GDE u kodu stoji poziv**:
+
+| Tekst kaže | Gde staviš POSITION | Efekat |
+|---|---|---|
+| „nezavisno od posmatrača“, „na sredini plafona prostorije“ | **posle `gluLookAt`**, pre transformacija objekata | svetlo fiksirano za scenu |
+| „u oku posmatrača“, „prati kameru“ (baterijska lampa) | **pre `gluLookAt`** (dok je matrica identitet), pozicija `(0,0,0,1)` | svetlo uvek iz kamere |
+| „reflektor na lampi/svetioniku koji se rotira“ | **unutar `glPushMatrix` bloka objekta**, posle `glRotatef`-ova | svetlo prati deo objekta |
+
+**Tipovi svetla — određuje ih 4. komponenta (w):**
+```cpp
+float pos[] = { x, y, z, 1.0f };   // w=1 → POZICIONO (tačkasto), ima atenuaciju
+float pos[] = { x, y, z, 0.0f };   // w=0 → DIREKCIONO (sunce), vektor SMERA, bez atenuacije
+```
+
+**Reflektor (spot):**
+```cpp
+float dir[] = { 0.0f, -1.0f, 0.0f };            // pravac snopa (transformiše se kao i pozicija)
+glLightfv(GL_LIGHT0, GL_SPOT_DIRECTION, dir);
+glLightf (GL_LIGHT0, GL_SPOT_CUTOFF, 60.0f);    // poluugao kupe 0–90, ili 180 = nije spot
+glLightf (GL_LIGHT0, GL_SPOT_EXPONENT, 8.0f);   // koncentracija ka osi (0 = ravnomerno)
+```
+
+**Atenuacija (slabljenje sa rastojanjem)** — radi samo za `w=1`:
+```cpp
+glLightf(GL_LIGHT0, GL_CONSTANT_ATTENUATION,  1.0f);
+glLightf(GL_LIGHT0, GL_LINEAR_ATTENUATION,    0.02f);
+glLightf(GL_LIGHT0, GL_QUADRATIC_ATTENUATION, 0.001f);
+```
+
+**Boje svetla + model:**
+```cpp
+float amb[]={0.2f,0.2f,0.2f,1}, dif[]={1,1,1,1}, spec[]={1,1,1,1};
+glLightfv(GL_LIGHT0, GL_AMBIENT,  amb);
+glLightfv(GL_LIGHT0, GL_DIFFUSE,  dif);
+glLightfv(GL_LIGHT0, GL_SPECULAR, spec);
+
+float globalAmb[] = { 0.2f, 0.2f, 0.2f, 1.0f };
+glLightModelfv(GL_LIGHT_MODEL_AMBIENT, globalAmb);      // svetlo „niotkuda“
+glLightModeli (GL_LIGHT_MODEL_LOCAL_VIEWER, GL_TRUE);   // tačniji odsjaj, sporije
+glLightModeli (GL_LIGHT_MODEL_TWO_SIDE, GL_TRUE);       // osvetli i zadnja lica
+```
+
+**Paljenje/gašenje tasterom:**
+```cpp
+if (m_spotOn) glEnable(GL_LIGHT0); else glDisable(GL_LIGHT0);
+```
+
+**Zamke:**
+- `glEnable(GL_LIGHTING)` bez normala ⇒ sve crno/ravno.
+- Ako je scena presvetla/spržena: previše izvora ili globalni ambient + light ambient duplirani.
+- Spot ne baca senke — OpenGL 1.x nema senke. Ne traži se.
+- Svetlo se **ne vidi kao objekat** — ako tekst hoće „sijalicu“, nacrtaj malu sferu sa emisijom.
+
+---
+
+## 10. KAMERA I TASTERI
+
+**Sferne koordinate (dve konvencije — obe važe, samo budi dosledan):**
+
+```cpp
+// Konvencija A: XY = elevacija, XZ = azimut (najčešća u blanketima)
+void CGLRenderer::CalculatePosition()
+{
+    double a = TO_RAD(viewAngleXY);      // elevacija
+    double b = TO_RAD(viewAngleXZ);      // azimut
+    eyex = centerx + viewR * cos(a) * cos(b);
+    eyey = centery + viewR * sin(a);
+    eyez = centerz + viewR * cos(a) * sin(b);
+}
+
+// Konvencija B (ringišpil): azimut sa sin/cos zamenjenim — ista sfera, druga nula
+eyex = centerx + viewR * cos(aXZ) * sin(aXY);
+eyey = centery + viewR * sin(aXZ);
+eyez = centerz + viewR * cos(aXZ) * cos(aXY);
+```
+**Zamka broj 1:** `eyey = viewR * sin(alpha)` — ako slučajno napišeš `eyez` dvaput, kamera se ne diže. (Ta greška je bila u blanketu točka.)
+
+```cpp
+void CGLRenderer::RotateView(double dXY, double dXZ)
+{
+    viewAngleXY += dXY;
+    viewAngleXZ += dXZ;
+    if (viewAngleXY >  89) viewAngleXY =  89;    // ograniči ELEVACIJU (gimbal/up flip)
+    if (viewAngleXY < -89) viewAngleXY = -89;
+    CalculatePosition();
+}
+
+void CGLRenderer::ZoomView(bool zoomIn)
+{
+    viewR += zoomIn ? -0.5 : 0.5;               // korak iz teksta zadatka!
+    if (viewR < 1)  viewR = 1;                  // da ne prođe kroz centar
+    if (viewR > 50) viewR = 50;                 // ako si u prostoriji r=5 → limit 4!
+    CalculatePosition();
+}
+```
+
+**OnKeyDown u CGLKView (tasteri iz teksta):**
+```cpp
+void CGLKView::OnKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
+{
+    switch (nChar)
+    {
+        case VK_LEFT:  m_glRenderer.RotateView(0, -5);  break;   // ← →: azimut ±5°
+        case VK_RIGHT: m_glRenderer.RotateView(0,  5);  break;
+        case VK_UP:    m_glRenderer.RotateView(5, 0);   break;   // ↑ ↓: elevacija ±5°
+        case VK_DOWN:  m_glRenderer.RotateView(-5, 0);  break;
+        case 'A':      m_glRenderer.ZoomView(true);     break;   // A/S: ±0.5
+        case 'S':      m_glRenderer.ZoomView(false);    break;
+        case 'Q':      m_glRenderer.ChangeGamma(-5);    break;
+        case 'W':      m_glRenderer.ChangeGamma(5);     break;
+        case 'E':      m_glRenderer.ChangeBeta(-5);     break;
+        case 'R':      m_glRenderer.ChangeBeta(5);      break;
+        case 'T':      m_glRenderer.ChangeAlpha(-5);    break;
+        case 'Y':      m_glRenderer.ChangeAlpha(5);     break;
+        case 'U':      m_glRenderer.ChangeSlide(-0.05f);break;
+        case 'I':      m_glRenderer.ChangeSlide(0.05f); break;
+        case 'G':      m_glRenderer.ChangeSeats(-1);    break;
+        case 'H':      m_glRenderer.ChangeSeats(1);     break;
+    }
+    Invalidate();                        // BEZ OVOGA SE NIŠTA NE PREKRAVA!
+    CView::OnKeyDown(nChar, nRepCnt, nFlags);
+}
+```
+**Zamke:** slova su **velika** (`'A'`, ne `'a'`). Ograničenja iz teksta (npr. gamma ∈ [-15,15], beta ∈ [0,45], slide ∈ [0,0.6], nSeats ∈ [4,8]) stavi u setter, ne u OnKeyDown. `Invalidate()` mora na kraju.
+
+---
+
+## 11. BIBLIOTEKA OBLIKA
+
+### 11.0 Univerzalni recept za bilo koju figuru iz teksta
+1. **Gde je koordinatni početak?** Tekst kaže: „centar u koordinatnom početku“ (⇒ `±h/2`) ili „donja osnova u koordinatnom početku“ (⇒ `0..h`). Ovo određuje sve translacije kasnije.
+2. **Koja je osa?** Skoro uvek **Y**. Ako treba druga: `glRotatef(90,1,0,0)` (Y→Z), `glRotatef(90,0,0,1)` (Y→X).
+3. **Podela:** `n` segmenata po obimu ⇒ `step = 2*PI/n`, petlja `for (i = 0; i <= n; i++)` — **`<=` da se površ zatvori**.
+4. **Normale** — vidi §12.
+5. **Teksturne koordinate** — vidi §13.
+
+**Osnovni tipovi primitiva:**
+`GL_QUADS` (4 temena = 1 pravougaonik) · `GL_QUAD_STRIP` (2 temena = novi kvadrat, deli ivicu) · `GL_TRIANGLE_FAN` (centar + obod, za baze) · `GL_TRIANGLE_STRIP` (traka trouglova) · `GL_TRIANGLES` · `GL_LINES` (ose).
+Namotaj (winding): **CCW = prednja strana.** `glFrontFace(GL_CCW)` je podrazumevano.
+
+---
+
+### 11.2 KVADAR / KOCKA (centar u koordinatnom početku)
+
+```cpp
+void CGLRenderer::DrawBox(float a, float b, float c)
+{
+    float aH = a/2, bH = b/2, cH = c/2;
+    glBegin(GL_QUADS);
+    {
+        glNormal3f(0, 0, 1);        // napred (+Z)
+        glTexCoord2d(0,0); glVertex3f(-aH,-bH, cH);
+        glTexCoord2d(1,0); glVertex3f( aH,-bH, cH);
+        glTexCoord2d(1,1); glVertex3f( aH, bH, cH);
+        glTexCoord2d(0,1); glVertex3f(-aH, bH, cH);
+
+        glNormal3f(0, 0, -1);       // nazad (-Z)
+        glTexCoord2d(0,0); glVertex3f( aH,-bH,-cH);
+        glTexCoord2d(1,0); glVertex3f(-aH,-bH,-cH);
+        glTexCoord2d(1,1); glVertex3f(-aH, bH,-cH);
+        glTexCoord2d(0,1); glVertex3f( aH, bH,-cH);
+
+        glNormal3f(1, 0, 0);        // desno (+X)
+        glTexCoord2d(0,0); glVertex3f( aH,-bH, cH);
+        glTexCoord2d(1,0); glVertex3f( aH,-bH,-cH);
+        glTexCoord2d(1,1); glVertex3f( aH, bH,-cH);
+        glTexCoord2d(0,1); glVertex3f( aH, bH, cH);
+
+        glNormal3f(-1, 0, 0);       // levo (-X)
+        glTexCoord2d(0,0); glVertex3f(-aH,-bH,-cH);
+        glTexCoord2d(1,0); glVertex3f(-aH,-bH, cH);
+        glTexCoord2d(1,1); glVertex3f(-aH, bH, cH);
+        glTexCoord2d(0,1); glVertex3f(-aH, bH,-cH);
+
+        glNormal3f(0, -1, 0);       // dole (-Y)
+        glTexCoord2d(0,0); glVertex3f(-aH,-bH,-cH);
+        glTexCoord2d(1,0); glVertex3f( aH,-bH,-cH);
+        glTexCoord2d(1,1); glVertex3f( aH,-bH, cH);
+        glTexCoord2d(0,1); glVertex3f(-aH,-bH, cH);
+
+        glNormal3f(0, 1, 0);        // gore (+Y)
+        glTexCoord2d(0,0); glVertex3f(-aH, bH, cH);
+        glTexCoord2d(1,0); glVertex3f( aH, bH, cH);
+        glTexCoord2d(1,1); glVertex3f( aH, bH,-cH);
+        glTexCoord2d(0,1); glVertex3f(-aH, bH,-cH);
+    }
+    glEnd();
+}
+```
+**Pravilo za redosled temena:** gledaj stranu spolja i idi **suprotno od kazaljke**. Trik: za svaku stranu kreni od donjeg-levog *iz perspektive te strane*.
+**Varijante:** ako tekst traži „donja strana u ravni XZ“, pozovi `glTranslatef(0, b/2, 0)` pre crtanja (ili `glTranslatef(0,-0.2f,0)` za pod debljine 0.4).
+
+---
+
+### 11.3 STRANA KOCKE + OKRUŽENJE (skybox / env-cube)
+
+Jedna strana u ravni XY (z = 0), za sklapanje u kocku sa 6 tekstura:
+```cpp
+void CGLRenderer::DrawCubeFace(double a, UINT texID)
+{
+    double aH = a / 2;
+    glColor3f(1, 1, 1);
+    glBindTexture(GL_TEXTURE_2D, texID);
+    glBegin(GL_QUADS);
+    {
+        glTexCoord2f(1,0); glVertex3f( aH,  aH, 0);
+        glTexCoord2f(0,0); glVertex3f(-aH,  aH, 0);
+        glTexCoord2f(0,1); glVertex3f(-aH, -aH, 0);
+        glTexCoord2f(1,1); glVertex3f( aH, -aH, 0);
+    }
+    glEnd();
+}
+
+void CGLRenderer::DrawEnvCube(double a)
+{
+    double aH = a / 2;
+    glPushMatrix();
+    {
+        glTranslated(0, aH, 0);                     // kocka „stoji“ na podu
+
+        glPushMatrix(); glTranslated(0,0,aH);                        DrawCubeFace(a, texSide);  glPopMatrix(); // desno
+        glPushMatrix(); glTranslated(0,0,-aH); glRotated(180,0,1,0); DrawCubeFace(a, texSide);  glPopMatrix(); // levo
+        glPushMatrix(); glTranslated(-aH,0,0); glRotated(-90,0,1,0); DrawCubeFace(a, texSide);  glPopMatrix(); // napred
+        glPushMatrix(); glTranslated( aH,0,0); glRotated( 90,0,1,0); DrawCubeFace(a, texSide);  glPopMatrix(); // nazad
+        glPushMatrix(); glTranslated(0,-aH,0); glRotated( 90,1,0,0); DrawCubeFace(a, texBot);   glPopMatrix(); // dno
+        glPushMatrix(); glTranslated(0, aH,0); glRotated(-90,1,0,0); DrawCubeFace(a, texTop);   glPopMatrix(); // plafon
+    }
+    glPopMatrix();
+}
+```
+**Za okruženje:** `glDisable(GL_LIGHTING)` i `glDisable(GL_DEPTH_TEST)` pre, pa vrati posle (ili samo `glDisable(GL_CULL_FACE)`). Kamera mora ostati unutar kocke (ograniči `viewR`).
+
+**Varijanta: jedna slika-atlas 4×3 („krst“)** — sve strane iz iste teksture, samo drugi U/V opseg:
+```cpp
+// prednja: U∈[1/4,2/4], V∈[0,1/3];  desna: U∈[2/4,3/4], V∈[1/3,2/3]; itd.
+glTexCoord2f(1.0/4, 0.0);      glVertex3f(-h, h,-h);
+glTexCoord2f(1.0/4, 1.0/3);    glVertex3f(-h,-h,-h);
+glTexCoord2f(2.0/4, 1.0/3);    glVertex3f( h,-h,-h);
+glTexCoord2f(2.0/4, 0.0);      glVertex3f( h, h,-h);
+```
+
+---
+
+### 11.4 VALJAK — tri varijante (najvažnija primitiva!)
+
+#### A) `DrawRoller(r, h, n, bHalf)` — centar u koordinatnom početku, može i polovina
+```cpp
+void CGLRenderer::DrawRoller(float r, float h, int n, bool bHalf)
+{
+    double hHalf = h / 2.0;
+    double step  = bHalf ? PI / n : 2 * PI / n;      // polovina → samo 180°
+
+    // --- DONJA BAZA (gleda se odozdo → ugao RASTE = CCW) ---
+    glNormal3f(0, -1, 0);
+    glBegin(GL_TRIANGLE_FAN);
+    {
+        glTexCoord2d(0.5, 0.5);
+        glVertex3d(0, -hHalf, 0);
+        for (int i = 0; i <= n; i++) {
+            double a = i * step;
+            glTexCoord2d(0.5 + 0.5*cos(a), 0.5 + 0.5*sin(a));
+            glVertex3d(r*cos(a), -hHalf, r*sin(a));
+        }
+    }
+    glEnd();
+
+    // --- GORNJA BAZA (odozgo → ugao OPADA) ---
+    glNormal3f(0, 1, 0);
+    glBegin(GL_TRIANGLE_FAN);
+    {
+        glTexCoord2d(0.5, 0.5);
+        glVertex3d(0, hHalf, 0);
+        for (int i = n; i >= 0; i--) {
+            double a = i * step;
+            glTexCoord2d(0.5 + 0.5*cos(a), 0.5 + 0.5*sin(a));
+            glVertex3d(r*cos(a), hHalf, r*sin(a));
+        }
+    }
+    glEnd();
+
+    // --- OMOTAČ ---
+    glBegin(GL_QUAD_STRIP);
+    {
+        for (int i = 0; i <= n; i++) {
+            double a = i * step;
+            double s = (double)i / n;                 // KAST obavezan (int/int = 0!)
+            glNormal3d(cos(a), 0, sin(a));            // radijalna, JEDINIČNA (bez r)
+            glTexCoord2d(s, 0); glVertex3d(r*cos(a), -hHalf, r*sin(a));
+            glTexCoord2d(s, 1); glVertex3d(r*cos(a),  hHalf, r*sin(a));
+        }
+    }
+    glEnd();
+
+    // --- RAVNA STRANA PRESEKA (samo polovina) ---
+    if (bHalf)
+    {
+        double dx = 2.0 * r / n;
+        glNormal3f(0, 0, -1);                         // telo je na +Z → napolje je -Z
+        glBegin(GL_QUAD_STRIP);
+        {
+            for (int i = 0; i <= n; i++) {
+                double x = -r + i * dx;               // od -r ka +r (CCW gledano sa -Z)
+                double s = (double)i / n;
+                glTexCoord2d(s, 0); glVertex3d(x, -hHalf, 0);
+                glTexCoord2d(s, 1); glVertex3d(x,  hHalf, 0);
+            }
+        }
+        glEnd();
+    }
+}
+```
+> ⚠ **Fina zamka:** u nekim rešenjima ravna strana ide `x = r - i*dx` (od +r ka −r) uz `glNormal3f(0,0,-1)`. Tada su **normala i namotaj u neskladu** — izgleda dobro dok je `GL_CULL_FACE` isključen, ali sa uključenim cullingom ta strana nestane. Verzija gore je konzistentna.
+
+#### B) `DrawCylinder(r1, r2, h, n, bCaps)` — **zarubljena kupa**, donja baza u koordinatnom početku
+Ovo pokriva valjak (r1 == r2), kupu (r2 = 0) i konus.
+```cpp
+void CGLRenderer::DrawCylinder(float r1, float r2, float h, int n, bool bCaps)
+{
+    double step = 2 * PI / n;
+    float l = sqrt(h*h + (r1-r2)*(r1-r2));       // dužina izvodnice → za normalu
+
+    glBegin(GL_TRIANGLE_STRIP);
+    {
+        for (int i = 0; i <= n; i++) {
+            double a = i * step;
+            float x = (float)cos(a), z = (float)sin(a);
+            float t = (float)i / n;
+            glNormal3f(x*h/l, (r1-r2)/l, z*h/l); // NAGNUTA normala (ne (x,0,z)!)
+            glTexCoord2f(t, 0); glVertex3f(r1*x, 0, r1*z);
+            glTexCoord2f(t, 1); glVertex3f(r2*x, h, r2*z);
+        }
+    }
+    glEnd();
+
+    if (!bCaps) return;
+
+    if (r2 > 0) {                                 // gornja osnova
+        glNormal3f(0, 1, 0);
+        glBegin(GL_TRIANGLE_FAN);
+        glTexCoord2d(0.5,0.5); glVertex3f(0, h, 0);
+        for (int i = n; i >= 0; i--) {
+            double a = i*step, x = cos(a), z = sin(a);
+            glTexCoord2d(0.5+0.5*x, 0.5+0.5*z);
+            glVertex3f(r2*(float)x, h, r2*(float)z);
+        }
+        glEnd();
+    }
+    if (r1 > 0) {                                 // donja osnova
+        glNormal3f(0, -1, 0);
+        glBegin(GL_TRIANGLE_FAN);
+        glTexCoord2d(0.5,0.5); glVertex3f(0, 0, 0);
+        for (int i = 0; i <= n; i++) {
+            double a = i*step, x = cos(a), z = sin(a);
+            glTexCoord2d(0.5+0.5*x, 0.5+0.5*z);
+            glVertex3f(r1*(float)x, 0, r1*(float)z);
+        }
+        glEnd();
+    }
+}
+```
+
+#### C) `DrawTube(r1, r2, h, n)` — samo omotač (bez baza), npr. kula vetrenjače
+Isti omotač kao gore, bez `if (bCaps)` dela. Koristi se kad se unutrašnjost ionako ne vidi ili je objekat „otvoren“.
+
+**Koju biraš?** Pogledaj tekst: „**čiji je centar u koordinatnom početku**“ ⇒ varijanta A. „nastavlja se na osnovu / stoji na podu“ ⇒ varijanta B (lakše slaganje po visini). Ako pišeš A, svaki deo pozicioniraš sa `glTranslatef(0, prethodnaVisina/2 + ovaVisina/2, 0)`.
+
+---
+
+### 11.5 KUPA (puna, vrh na +Y)
+
+```cpp
+void CGLRenderer::DrawCone(float r, float h, int n)
+{
+    double step = 2*PI/n;
+    double l = sqrt(h*h + r*r);
+
+    glNormal3f(0, -1, 0);                     // osnova
+    glBegin(GL_TRIANGLE_FAN);
+    glTexCoord2d(0.5,0.5); glVertex3f(0,0,0);
+    for (int i = 0; i <= n; i++) {
+        double a = i*step, x = cos(a), z = sin(a);
+        glTexCoord2d(0.5+0.5*x, 0.5+0.5*z);
+        glVertex3f(r*(float)x, 0, r*(float)z);
+    }
+    glEnd();
+
+    glBegin(GL_TRIANGLE_STRIP);                // omotač
+    for (int i = 0; i <= n; i++) {
+        double a = i*step, x = cos(a), z = sin(a), u = (double)i/n;
+        glNormal3f((float)(x*h/l), (float)(r/l), (float)(z*h/l));
+        glTexCoord2d(u, 0); glVertex3f(r*(float)x, 0, r*(float)z);
+        glTexCoord2d(u, 1); glVertex3f(0, h, 0);
+    }
+    glEnd();
+}
+```
+**Zamka:** vrh kupe je singularna tačka — nema jednu normalu. Zato se u strip-u za vrh koristi ista normala kao za odgovarajuću tačku obima (kao gore) — vizuelno je korektno.
+
+---
+
+### 11.6 DISK (valjak male visine, sa teksturom na bazama)
+Isti kod kao `DrawRoller` bez `bHalf`; koristi se za „glavu“, „pločicu“, „logo“:
+```cpp
+void CGLRenderer::DrawDisk(double R, double h, int n)   // centar u KP, osa Y
+```
+Za logo/etiketu na gornjoj bazi: `glTexCoord2d(0.5 + 0.5*cos(a), 0.5 + 0.5*sin(a))` + `GL_CLAMP` (da se ne ponavlja).
+
+---
+
+### 11.7 PRSTEN / DISK SA RUPOM (`r1` unutrašnji, `r2` spoljašnji, `h` debljina)
+
+```cpp
+void CGLRenderer::DrawRing(double r1, double r2, double h, int n)
+{
+    double hHalf = h/2, step = 2*PI/n;
+
+    glNormal3f(0, 1, 0);                       // gornji obruč (prsten, ne fan!)
+    glBegin(GL_QUAD_STRIP);
+    for (int i = 0; i <= n; i++) {
+        double a = i*step, x = cos(a), z = sin(a);
+        glVertex3f(r2*x, hHalf, r2*z);         // spoljašnja ivica
+        glVertex3f(r1*x, hHalf, r1*z);         // unutrašnja ivica
+    }
+    glEnd();
+
+    glNormal3f(0, -1, 0);                      // donji obruč (obrnut smer petlje!)
+    glBegin(GL_QUAD_STRIP);
+    for (int i = n; i >= 0; i--) {
+        double a = i*step, x = cos(a), z = sin(a);
+        glVertex3f(r2*x, -hHalf, r2*z);
+        glVertex3f(r1*x, -hHalf, r1*z);
+    }
+    glEnd();
+
+    glBegin(GL_QUAD_STRIP);                    // spoljašnji omotač
+    for (int i = 0; i <= n; i++) {
+        double a = i*step, x = cos(a), z = sin(a);
+        glNormal3f(x, 0, z);                   // NAPOLJE
+        glVertex3f(r2*x, -hHalf, r2*z);
+        glVertex3f(r2*x,  hHalf, r2*z);
+    }
+    glEnd();
+
+    glBegin(GL_QUAD_STRIP);                    // unutrašnji omotač (rupa)
+    for (int i = 0; i <= n; i++) {
+        double a = i*step, x = cos(a), z = sin(a);
+        glNormal3f(-x, 0, -z);                 // KA OSI
+        glVertex3f(r1*x,  hHalf, r1*z);        // obrnut redosled gore/dole
+        glVertex3f(r1*x, -hHalf, r1*z);
+    }
+    glEnd();
+}
+```
+**Ključ:** prsten ima **4 površi**. Unutrašnji omotač ima **obrnutu normalu i obrnut redosled temena** u odnosu na spoljašnji. To je najčešća greška (rupa izgleda crno).
+
+---
+
+### 11.8 TORUS (`R` = od centra do ose cevi, `r` = poluprečnik cevi)
+
+```cpp
+void CGLRenderer::DrawTorus(float R, float r, int nR, int nr)
+{
+    double stepU = 2*PI/nR;      // oko glavne (Y) ose
+    double stepV = 2*PI/nr;      // oko cevi
+
+    for (int i = 0; i < nR; i++)             // jedan prsten po iteraciji
+    {
+        double u0 = i*stepU, u1 = (i+1)*stepU;
+        glBegin(GL_QUAD_STRIP);
+        for (int j = 0; j <= nr; j++)        // <= da se cev zatvori
+        {
+            double v = j*stepV, cv = cos(v), sv = sin(v), t = (double)j/nr;
+
+            glNormal3d(cv*cos(u1), sv, cv*sin(u1));
+            glTexCoord2d((double)(i+1)/nR, t);
+            glVertex3d((R + r*cv)*cos(u1), r*sv, (R + r*cv)*sin(u1));
+
+            glNormal3d(cv*cos(u0), sv, cv*sin(u0));
+            glTexCoord2d((double)i/nR, t);
+            glVertex3d((R + r*cv)*cos(u0), r*sv, (R + r*cv)*sin(u0));
+        }
+        glEnd();
+    }
+}
+```
+**Formula:** tačka = `((R + r·cos v)·cos u, r·sin v, (R + r·cos v)·sin u)`; normala = `(cos v·cos u, sin v, cos v·sin u)` (već jedinična).
+Torus je u **XZ ravni** (osa Y). Ako ga tekst hoće uspravno (kao točak): `glRotatef(90, 1, 0, 0)`.
+
+---
+
+### 11.9 SFERA
+
+#### A) Standardna (paralele × meridijani), sa opcijom „iznutra“
+```cpp
+void CGLRenderer::DrawSphere(float R, int nu, int nv, bool bInner)
+{
+    double stepU = 2*PI/nu;      // azimut  (oko Y)
+    double stepV = PI/nv;        // elevacija (od -90° do +90°)
+
+    for (int j = 0; j < nv; j++)
+    {
+        double v1 = -PI/2 + j*stepV, v2 = -PI/2 + (j+1)*stepV;
+        double t1 = (double)j/nv,    t2 = (double)(j+1)/nv;
+
+        glBegin(GL_QUAD_STRIP);
+        for (int i = 0; i <= nu; i++)
+        {
+            double a = i*stepU, u = (double)i/nu;
+            float x1=(float)(cos(v1)*cos(a)), y1=(float)sin(v1), z1=(float)(cos(v1)*sin(a));
+            float x2=(float)(cos(v2)*cos(a)), y2=(float)sin(v2), z2=(float)(cos(v2)*sin(a));
+
+            if (!bInner) {
+                glNormal3f(x1,y1,z1); glTexCoord2d(u,t1); glVertex3f(R*x1,R*y1,R*z1);
+                glNormal3f(x2,y2,z2); glTexCoord2d(u,t2); glVertex3f(R*x2,R*y2,R*z2);
+            } else {   // obrnute normale I obrnut redosled temena
+                glNormal3f(-x2,-y2,-z2); glTexCoord2d(u,t2); glVertex3f(R*x2,R*y2,R*z2);
+                glNormal3f(-x1,-y1,-z1); glTexCoord2d(u,t1); glVertex3f(R*x1,R*y1,R*z1);
+            }
+        }
+        glEnd();
+    }
+}
+```
+Normala sfere = jedinični vektor iz centra: `(x/R, y/R, z/R)`. Za nebo/kupolu koristi `bInner = true` + `glEnable(GL_CULL_FACE)`.
+
+#### B) Sfera od 6 „zakrpa“ (kad su date 6 tekstura: TSC0…TSC5) — Zemlja 2015
+```cpp
+void CGLRenderer::inverseTSC(double x, double y, double& phi, double& theta)
+{ phi = atan(x); theta = atan(y * cos(phi)); }
+
+void CGLRenderer::DrawPatch(double R, int n)     // jedna šestina lopte, x,y ∈ [-1,1]
+{
+    double delta = 2 / (double)n, y = 1.0;
+    for (int i = 0; i < n; i++) {
+        glBegin(GL_TRIANGLE_STRIP);
+        double x = -1.0;
+        for (int j = 0; j < n+1; j++) {
+            double phi, theta, xd, yd, zd;
+            inverseTSC(x, y, phi, theta);
+            xd = R*cos(theta)*sin(phi); yd = R*sin(theta); zd = R*cos(theta)*cos(phi);
+            glNormal3f(xd/R, yd/R, zd/R);
+            glTexCoord2f((x+1.0)/2.0, (-y+1.0)/2.0);
+            glVertex3f(xd, yd, zd);
+
+            inverseTSC(x, y-delta, phi, theta);
+            xd = R*cos(theta)*sin(phi); yd = R*sin(theta); zd = R*cos(theta)*cos(phi);
+            glNormal3f(xd/R, yd/R, zd/R);
+            glTexCoord2f((x+1.0)/2.0, (-y+delta+1.0)/2.0);
+            glVertex3f(xd, yd, zd);
+            x += delta;
+        }
+        glEnd();
+        y -= delta;
+    }
+}
+
+void CGLRenderer::DrawEarth(double R, int tes)   // 4 bočne + gore + dole
+{
+    glPushMatrix();
+    for (int i = 0; i < 4; i++) { glBindTexture(GL_TEXTURE_2D, tex[i]); DrawPatch(R, tes); glRotated(90,0,1,0); }
+    glPopMatrix();
+    glPushMatrix(); glRotated(-90,1,0,0); glBindTexture(GL_TEXTURE_2D, tex[4]); DrawPatch(R,tes); glPopMatrix();
+    glPushMatrix(); glRotated( 90,1,0,0); glBindTexture(GL_TEXTURE_2D, tex[5]); DrawPatch(R,tes); glPopMatrix();
+}
+```
+
+#### C) Sfera sa „kružnom“ teksturom (`texU, texV, texR` — pauk)
+```cpp
+double tx = texU + texR * x / r;
+double ty = texV + texR * z / r;
+```
+Koristi se kad je jedan atlas (npr. `spider.png`) i svaki deo tela uzima svoj kružni isečak — `texU/texV` je centar isečka, `texR` poluprečnik.
+
+---
+
+### 11.10 SEDIŠTE / KABINA (sklop kutija) i KROV OD TROUGLOVA
+
+Sedište = dve kutije (sedalni deo + naslon), sve iz `GL_QUADS` sa normalom po strani:
+```cpp
+void CGLRenderer::DrawSeat(float w, float h, float d)
+{
+    float wHalf = w/2, dHalf = d/2;
+    float seatH = 0.28f * h;         // visina sedalnog dela (iz teksta!)
+    float backD = 0.18f * d;         // debljina naslona
+    // 1) kutija: y ∈ [0, seatH], x ∈ [-wHalf, wHalf], z ∈ [-dHalf, dHalf]  (6 strana)
+    // 2) naslon: y ∈ [seatH, seatH+h], z ∈ [-dHalf, -dHalf+backD]          (6 strana)
+}
+```
+Krov/šiljak preko `GL_TRIANGLES` sa vrhom `(0, h, 0)`:
+```cpp
+glBegin(GL_TRIANGLES);
+    glNormal3f(0, d, h);            // prednji (nije jedinična, ali GL_NORMALIZE rešava)
+    glVertex3f(-wHalf, hHalf, dHalf); glVertex3f(wHalf, hHalf, dHalf); glVertex3f(0, h, 0);
+    glNormal3f(0, d, -h);           // zadnji
+    ...
+glEnd();
+```
+**Prozor na kabini bez z-fightinga:** pomeri ravan za `+0.001f` po normali:
+```cpp
+glVertex3f(-wHalf*0.5f, -hHalf*0.3f, dHalf + 0.001f);
+```
+
+---
+
+### 11.11 EKSTRUDIRANI POLIGON (2D profil → 3D telo) — Bager 2019
+
+Kad je figura zadata **crtežom na mreži** (npr. 16×16 grid), ne modeluješ je iz primitiva — uneseš tačke i „izvučeš“ ih po Z:
+```cpp
+void CGLRenderer::DrawPolygon(POINTF* points, POINTF* texCoords, int n)
+{
+    glColor3f(1,1,1);
+    glBegin(GL_TRIANGLE_FAN);
+    for (int i = 0; i < n; i++) {
+        glTexCoord2d(texCoords[i].x, texCoords[i].y);
+        glVertex2f(points[i].x, points[i].y);
+    }
+    glEnd();
+}
+
+void CGLRenderer::DrawExtrudedPolygon(POINTF* p, POINTF* t, int n, float zh, float r, float g, float b)
+{
+    DrawPolygon(p, t, n);                                       // donja osnova (z=0)
+    glPushMatrix(); glTranslated(0,0,zh); DrawPolygon(p,t,n); glPopMatrix();  // gornja
+
+    glDisable(GL_TEXTURE_2D);
+    glEnable(GL_COLOR_MATERIAL);
+    glColor3f(r, g, b);
+    glBegin(GL_QUAD_STRIP);                                     // bočni omotač
+    for (int i = 0; i < n; i++) {
+        glVertex3f(p[i].x, p[i].y, 0);
+        glVertex3f(p[i].x, p[i].y, zh);
+    }
+    glVertex3f(p[0].x, p[0].y, 0);                              // zatvori
+    glVertex3f(p[0].x, p[0].y, zh);
+    glEnd();
+    glDisable(GL_COLOR_MATERIAL);
+    glEnable(GL_TEXTURE_2D);
+}
+```
+**Prevođenje grid → prostor** (kad je tekstura 16×16 grid, 1 podeok = 0.5):
+```
+prostorni_x = (grid_x - min_grid_x) * 0.5
+prostorni_y = (max_grid_y - grid_y) * 0.5      // Y se invertuje (tekstura ide nadole)
+tex_u = grid_x / 16.0
+tex_v = grid_y / 16.0
+```
+`GL_TRIANGLE_FAN` radi samo za **konveksne** poligone — ako je profil konkavan, podeli ga na dva.
+
+---
+
+### 11.12 OSTALE SITNICE
+
+**Ose (za razvoj — obriši pre predaje ili ostavi, ne smeta):**
+```cpp
+void CGLRenderer::DrawAxes()
+{
+    glPushAttrib(GL_ENABLE_BIT | GL_CURRENT_BIT | GL_LINE_BIT);
+    glDisable(GL_LIGHTING); glDisable(GL_TEXTURE_2D); glLineWidth(2.0f);
+    glBegin(GL_LINES);
+        glColor3f(1,0,0); glVertex3f(0,0,0); glVertex3f(3,0,0);   // X crvena
+        glColor3f(0,1,0); glVertex3f(0,0,0); glVertex3f(0,3,0);   // Y zelena
+        glColor3f(0,0,1); glVertex3f(0,0,0); glVertex3f(0,0,3);   // Z plava
+    glEnd();
+    glPopAttrib();          // vraća SVA stanja koja si pokvario
+}
+```
+`glPushAttrib/glPopAttrib` je zlata vredan trik: uđeš u „mod bez svetla i tekstura“ i vratiš sve jednim pozivom.
+
+**Profilni oblik (lopatica vetrenjače)** — samo niz `GL_QUADS` u ravni XY sa `glNormal3f(0,0,1)`, pa isti niz obrnutim redosledom sa `glNormal3f(0,0,-1)` za zadnju stranu.
+
+---
+
+## 12. NORMALE — KUVAR
+
+| Površ | Normala |
+|---|---|
+| ravna (baza, strana kutije) | jedna za celu površ, pre `glBegin` ili odmah posle: `glNormal3f(0,1,0)` |
+| omotač valjka | `(cos a, 0, sin a)` — **bez `r`!** (mora jedinična) |
+| omotač zarubljene kupe (r1→r2, visina h) | `(cos a·h/l, (r1−r2)/l, sin a·h/l)`, `l = √(h²+(r1−r2)²)` |
+| omotač pune kupe (r, h) | `(cos a·h/l, r/l, sin a·h/l)`, `l = √(h²+r²)` |
+| sfera | `(x/R, y/R, z/R)` |
+| torus | `(cos v·cos u, sin v, cos v·sin u)` |
+| unutrašnja strana (rupa, prostorija) | **minus** spoljašnja + obrnut redosled temena |
+| proizvoljna (kosi trougao) | vektorski proizvod dve ivice, pa normalizuj |
+
+```cpp
+void NormCrossProd(double x1,double y1,double z1, double x2,double y2,double z2,
+                   double& x,double& y,double& z)
+{
+    x = y1*z2 - z1*y2;                       // v1 × v2
+    y = z1*x2 - x1*z2;
+    z = x1*y2 - y1*x2;
+    double len = sqrt(x*x + y*y + z*z);
+    x /= len; y /= len; z /= len;            // normalizacija
+}
+```
+**Pravilo:** `glNormal` važi za **sva sledeća temena** dok se ne promeni. Zato: ravne površi → jednom pre petlje; zakrivljene → unutar petlje pre svakog `glVertex`.
+**Ako je normala „naopako“:** površ je crna sa jedne strane. Rešenje: promeni znak normale **i** redosled temena (ili uključi `GL_LIGHT_MODEL_TWO_SIDE`).
+
+---
+
+## 13. TEKSTURNE KOORDINATE — KUVAR
+
+| Površ | u (S) | v (T) |
+|---|---|---|
+| baza kruga (fan) | `0.5 + 0.5·cos a` | `0.5 + 0.5·sin a` (centar: `0.5, 0.5`) |
+| omotač valjka/kupe | `s = (double)i/n` | `0` dole, `1` gore |
+| strana kutije | `0/1` po uglovima | `0/1` |
+| sfera | `u = i/nu` (azimut) | `t = j/nv` (elevacija) |
+| torus | `i/nR` | `j/nr` |
+| atlas 4×3 (skybox) | `k/4` | `k/3` |
+| „N puta obavijena“ | `s = rep * i/n` | uz `GL_REPEAT` |
+
+**Zamke:**
+- `int i / int n` = **0**! Uvek `(double)i / n`.
+- `GL_CLAMP` + koordinate van [0,1] ⇒ razvučena ivica (smear).
+- Ako je tekstura naopako — zameni `v` sa `1−v` (DIB slike su često vertikalno obrnute).
+- Tekstura se vidi samo ako je `glEnable(GL_TEXTURE_2D)` **i** ako je pravi ID vezan `glBindTexture` **pre** `glBegin`. `glBindTexture` unutar `glBegin/glEnd` je greška.
+
+---
+
+## 14. HIJERARHIJSKE TRANSFORMACIJE — srce svakog zadatka
+
+**Pravilo:** matrice se množe s desna, pa se transformacije **primenjuju na objekat obrnutim redosledom od pisanja**. Čitaj kod odozdo nagore.
+
+```cpp
+glRotatef(a, 0,1,0);      // 2. rotira ceo sistem (i pomeraj)
+glTranslatef(R, 0, 0);    // 1. odmakni od ose
+DrawX();                  →  objekat kruži po krugu poluprečnika R
+```
+```cpp
+glTranslatef(R, 0, 0);    // 2. odnesi na mesto
+glRotatef(a, 0,1,0);      // 1. zavrti ga oko SVOG centra
+DrawX();                  →  objekat stoji na mestu i vrti se u mestu
+```
+
+**Šabloni koji se stalno ponavljaju:**
+
+```cpp
+// A) N delova ravnomerno u krug
+for (int i = 0; i < nParts; i++) {
+    glPushMatrix();
+    {
+        glRotatef(i * 360.0f / nParts, 0, 1, 0);
+        glTranslatef(0.95f * r, 0, 0);
+        DrawPart();
+    }
+    glPopMatrix();
+}
+
+// B) Slaganje po visini (valjci sa centrom u KP)
+glTranslatef(0, h1/2, 0);          DrawRoller(r1, h1, n, false);
+glTranslatef(0, h1/2 + h2/2, 0);   DrawRoller(r2, h2, n, false);
+
+// C) Teleskopski (klizni) stub — pomeraj slide·h
+glTranslatef(0, (3.0f + slide) * h, 0);
+DrawRoller(0.10f*r, 2.0f*h, n, false);
+
+// D) Zglob: rotacija koja se PRENOSI na sve nizvodno → NIJE u push/pop
+glRotatef(gamma, 0, 0, 1);
+... svi delovi posle ovoga se naginju ...
+
+// E) Deo koji mora ostati USPRAVAN (kabina točka, korpa) → poništi rotacije
+glRotatef(90, 0, 0, 1);      // poništi obaranje
+glRotatef(-gamma, 0, 0, 1);  // poništi zglob
+glRotatef(beta, 0, 0, 1);    // pa primeni sopstveni nagib
+DrawCabin(...);
+// alternativa: računaj poziciju trigonometrijom i samo translatiraj
+float rad = TO_RAD(delta + i*360.0f/nCab);
+glTranslatef(R*cos(rad), R*sin(rad), 0);   // BEZ rotacije → kabina uvek uspravna
+
+// F) Klatno/ljuljaška: rotacija oko GORNJEG kraja
+glRotatef(beta, 0, 0, 1);          // tačka kačenja je u KP
+glTranslatef(0, -rodH/2, 0);       // pa spusti šipku za pola dužine
+DrawRoller(0.045f*r, rodH, n, false);
+```
+
+**Disciplina zagrada** — piši uvek ovako, spašava od „sve mi se raspalo“:
+```cpp
+glPushMatrix();
+{
+    ...
+}
+glPopMatrix();
+```
+Broj `Push` == broj `Pop`. Ako izostane jedan `Pop`, sledeći frejm počinje sa pokvarenom matricom → objekat beži u beskonačnost.
+
+**Ose rotacije — brza tabela:**
+| Hoću | Poziv |
+|---|---|
+| valjak sa ose Y na osu Z (leži „u dubinu“) | `glRotatef(90, 1, 0, 0)` |
+| valjak sa ose Y na osu X (leži „levo-desno“) | `glRotatef(90, 0, 0, 1)` |
+| torus iz XZ u XY (uspravan točak) | `glRotatef(90, 1, 0, 0)` |
+| okretanje oko vertikale (vrteška) | `glRotatef(alpha, 0, 1, 0)` |
+| naginjanje u vertikalnoj ravni | `glRotatef(gamma, 0, 0, 1)` |
+
+---
+
+## 15. CULLING, PROVIDNOST, Z-FIGHTING
+
+```cpp
+glEnable(GL_CULL_FACE);
+glCullFace(GL_BACK);        // podrazumevano: odbaci zadnja lica (brže)
+glCullFace(GL_FRONT);       // za prostoriju/nebo koje se gleda IZNUTRA
+glFrontFace(GL_CCW);        // podrazumevano; GL_CW ako si namotaj radio obrnuto
+glDisable(GL_CULL_FACE);    // VRATI posle!
+```
+
+**Providnost (staklo, senka):**
+```cpp
+glEnable(GL_BLEND);
+glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+glDepthMask(GL_FALSE);              // ne piši u Z-bafer dok crtaš providno
+    SetMaterial(staklo, 64.0f, false);   // staklo[3] = 0.35f
+    DrawCylinder(...);
+glDepthMask(GL_TRUE);
+glDisable(GL_BLEND);
+```
+Providne objekte crtaj **poslednje**, od dalje ka bližem.
+
+**Z-fighting** (dve površi u istoj ravni trepere): pomeri jednu za `0.001`, ili suzi `zNear/zFar` opseg, ili `glPolygonOffset`.
+
+---
+
+## 16. ČEK-LISTA: „ne vidim ništa“ / „ne radi“
+
+1. **Crn ekran** → `gluLookAt` sa `eye == center`? `viewR = 0`? Objekat iza `zFar` ili ispred `zNear`? Zaboravljen `SwapBuffers`?
+2. **Belo/crno bez detalja** → `GL_LIGHTING` uključen, a nema normala; ili `GL_TEXTURE_2D` uključen bez učitane teksture; ili MIN_FILTER traži mipmape kojih nema.
+3. **Objekat proziran/izvrnut** → nema `GL_DEPTH_TEST` ili `cDepthBits = 0`.
+4. **Rupe u figuri** → `GL_CULL_FACE` + pogrešan namotaj; ili petlja ide `i < n` umesto `i <= n` (fali poslednji segment).
+5. **Sve crno sa jedne strane** → normala okrenuta naopako.
+6. **Tekstura bela** → fajl nije nađen (`AfxMessageBox` će ti reći!) ili `LoadTexture` pozvan van GL konteksta.
+7. **Ništa se ne pomera na taster** → nema `Invalidate()` u `OnKeyDown`, ili je slovo malo.
+8. **Figura odleti posle par frejmova** → nesparen `glPushMatrix/glPopMatrix`.
+9. **Deljenje `int/int`** → `s = i/n` daje 0. Kast!
+10. **Ugao u stepenima vs radijanima**: `glRotatef` prima **stepene**, `cos/sin` primaju **radijane**. `atan(...)*180/PI` kad računaš ugao za `glRotatef`.
+11. **`math.h`**: dodaj `#include <math.h>` ako `sqrt/atan` prijavljuju grešku; `PI` definiši sam (`M_PI` traži `_USE_MATH_DEFINES`).
+12. Pre predaje: obriši `.sdf`, `Debug`, `Release`, `.vs`, `ipch`; arhiva `Indeks_Ime_Prezime_Z2.zip`.
+
+---
+
+## 17. MAPA PRETHODNIH ROKOVA (šta se ponavlja)
+
+| Godina / tema | Ključne primitive | Specifičnost |
+|---|---|---|
+| 2015 Zemlja | sfera preko 6 patch-eva, `inverseTSC` | 18 tekstura, direkciono svetlo `w=0`, pozadina bez DEPTH_TEST |
+| 2016 Vetrenjača | kocka-atlas, cev, kupa, profil lopatice | tekstura okruženja u „krstu“ 4×3 |
+| 2017 Zupčanik | strana kocke, zid, metalni materijal | `NormCrossProd`, profil zupca |
+| 2018 Svemirski brod | trougao sa teksturom, env-cube (6 tekstura) | `rep` faktor ponavljanja teksture |
+| 2019 Bager | ekstrudirani poligon iz grid-a | zglobovi ruke, `POINTF` niz tačaka |
+| 2020 Pauk | sfera i kupa sa kružnim isečkom teksture | `texU/texV/texR`, segmenti nogu |
+| 2023 Lampa | `DrawCylinder(r1,r2,h,nSeg,texMode,bIsOpen)` | dva režima teksturiranja iz jedne slike |
+| 2024 Cvet / Privezak | prsten, disk, logo na disku | `GL_COLOR_MATERIAL` da bi `glColor` prošao |
+| Ringišpil / Vrteška | valjak (pun i pola), prsten, torus, sedište | prostorija iznutra (`GL_CULL_FACE`+`GL_FRONT`), teleskop, zglob |
+| Panoramski točak | torus, valjak, kabina + krov | kabine ostaju uspravne (bez rotacije) |
+| Svetionik | zarubljena kupa, kupa, sfera, kvadar | spot koji prati lampu, providno staklo, teksturna matrica |
+
+---
+
+**Poslednji savet:** čim dobiješ blanket, prvo napiši `DrawAxes()` i pozovi ga u `DrawScene`. Kad vidiš tri ose u perspektivi — kontekst, kamera i projekcija ti rade, i sve dalje je samo geometrija.

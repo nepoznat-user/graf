@@ -1,0 +1,784 @@
+// ============================================================================
+//  UNIVERZALNI TEMPLATE - GLRenderer.cpp
+//  Sve primitive su testirane po logici iz blanketa 2015-2026.
+//  Konvencije:
+//    - osa svih rotacionih tela je Y
+//    - DrawRoller/DrawDisk/DrawRing/DrawBox : CENTAR u koordinatnom pocetku
+//    - DrawCylinder/DrawCone/DrawTube       : DONJA BAZA u koordinatnom pocetku
+//    - petlje idu i <= n  (da se povrs zatvori)
+//    - namotaj CCW = prednja strana
+// ============================================================================
+
+#include "StdAfx.h"
+#include "GLRenderer.h"
+#include "GL\gl.h"
+#include "GL\glu.h"
+#include "GL\glaux.h"
+#include "GL\glut.h"
+#include "DImage.h"
+#include <math.h>
+
+#define PI 3.14159265
+#define TO_RAD(X) ((X)*PI/180.0)
+
+CGLRenderer::CGLRenderer(void) { CalculatePosition(); }
+CGLRenderer::~CGLRenderer(void) {}
+
+// ---------------------------------------------------------------- kontekst
+bool CGLRenderer::CreateGLContext(CDC* pDC)
+{
+	PIXELFORMATDESCRIPTOR pfd;
+	memset(&pfd, 0, sizeof(PIXELFORMATDESCRIPTOR));
+	pfd.nSize = sizeof(PIXELFORMATDESCRIPTOR);
+	pfd.nVersion = 1;
+	pfd.dwFlags = PFD_DOUBLEBUFFER | PFD_SUPPORT_OPENGL | PFD_DRAW_TO_WINDOW;
+	pfd.iPixelType = PFD_TYPE_RGBA;
+	pfd.cColorBits = 32;
+	pfd.cDepthBits = 24;
+	pfd.iLayerType = PFD_MAIN_PLANE;
+
+	int nPixelFormat = ChoosePixelFormat(pDC->m_hDC, &pfd);
+	if (nPixelFormat == 0) return false;
+	if (!SetPixelFormat(pDC->m_hDC, nPixelFormat, &pfd)) return false;
+
+	m_hrc = wglCreateContext(pDC->m_hDC);
+	if (!m_hrc) return false;
+	return true;
+}
+
+// ------------------------------------------------------------ inicijalizacija
+void CGLRenderer::PrepareScene(CDC* pDC)
+{
+	wglMakeCurrent(pDC->m_hDC, m_hrc);
+	//---------------------------------
+	glClearColor(0.0f, 0.0f, 0.0f, 1.0f);      // boja pozadine IZ TEKSTA
+	glEnable(GL_DEPTH_TEST);
+	glEnable(GL_NORMALIZE);
+	glShadeModel(GL_SMOOTH);
+
+	glEnable(GL_LIGHTING);
+	glEnable(GL_LIGHT0);
+
+	float globalAmbient[] = { 0.2f, 0.2f, 0.2f, 1.0f };
+	glLightModelfv(GL_LIGHT_MODEL_AMBIENT, globalAmbient);
+	glLightModeli(GL_LIGHT_MODEL_LOCAL_VIEWER, GL_TRUE);
+	glLightModeli(GL_LIGHT_MODEL_TWO_SIDE, GL_TRUE);
+
+	texA = LoadTexture((char*)"tekstura1.png");
+	texB = LoadTexture((char*)"tekstura2.jpg");
+
+	glEnable(GL_TEXTURE_2D);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);   // samo ako ima providnosti
+	//---------------------------------
+	wglMakeCurrent(NULL, NULL);
+}
+
+// ------------------------------------------------------------------ projekcija
+void CGLRenderer::Reshape(CDC* pDC, int w, int h)
+{
+	wglMakeCurrent(pDC->m_hDC, m_hrc);
+	//---------------------------------
+	if (h == 0) h = 1;
+	glViewport(0, 0, w, h);
+
+	glMatrixMode(GL_PROJECTION);
+	glLoadIdentity();
+	gluPerspective(45, (double)w / h, 0.1, 2000);        // FOV IZ TEKSTA
+
+	glMatrixMode(GL_MODELVIEW);
+	//---------------------------------
+	wglMakeCurrent(NULL, NULL);
+}
+
+// ----------------------------------------------------------------- jedan frejm
+void CGLRenderer::DrawScene(CDC* pDC)
+{
+	wglMakeCurrent(pDC->m_hDC, m_hrc);
+	//---------------------------------
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	glMatrixMode(GL_MODELVIEW);
+	glLoadIdentity();
+
+	// 1) KAMERA
+	gluLookAt(eyex, eyey, eyez, centerx, centery, centerz, upx, upy, upz);
+
+	// 2) SVETLO - POSLE gluLookAt => nezavisno od posmatraca
+	float lightPos[] = { 0.0f, 1.9f, 0.0f, 1.0f };       // w=1 pozicino, w=0 direkciono
+	float lightDir[] = { 0.0f, -1.0f, 0.0f };
+	float white[] = { 1.0f, 1.0f, 1.0f, 1.0f };
+	float amb[] = { 0.3f, 0.3f, 0.3f, 1.0f };
+
+	glLightfv(GL_LIGHT0, GL_POSITION, lightPos);
+	glLightfv(GL_LIGHT0, GL_SPOT_DIRECTION, lightDir);
+	glLightfv(GL_LIGHT0, GL_DIFFUSE, white);
+	glLightfv(GL_LIGHT0, GL_SPECULAR, white);
+	glLightfv(GL_LIGHT0, GL_AMBIENT, amb);
+	glLightf(GL_LIGHT0, GL_SPOT_CUTOFF, 60.0f);
+	glLightf(GL_LIGHT0, GL_SPOT_EXPONENT, 2.0f);
+
+	// 3) OKRUZENJE (prostorija/nebo) - gleda se IZNUTRA
+	float zelena[] = { 0.7f, 1.0f, 0.7f, 1.0f };
+	SetMaterial(zelena);
+	glBindTexture(GL_TEXTURE_2D, texA);
+
+	glEnable(GL_CULL_FACE);
+	glCullFace(GL_FRONT);
+	DrawRoller(5.0f, 4.0f, n, false);
+	glCullFace(GL_BACK);
+	glDisable(GL_CULL_FACE);
+
+	// 4) GLAVNI OBJEKAT
+	glPushMatrix();
+	{
+		glTranslatef(0, -2.0f, 0.5f);
+		DrawObject(1.0f, 0.8f, n, alpha, beta, gamma, slide, nParts);
+	}
+	glPopMatrix();
+
+	glFlush();
+	SwapBuffers(pDC->m_hDC);
+	//---------------------------------
+	wglMakeCurrent(NULL, NULL);
+}
+
+// --------------------------------------------------------------- oslobadjanje
+void CGLRenderer::DestroyScene(CDC* pDC)
+{
+	wglMakeCurrent(pDC->m_hDC, m_hrc);
+	//---------------------------------
+	glDeleteTextures(1, &texA);
+	glDeleteTextures(1, &texB);
+	//---------------------------------
+	wglMakeCurrent(NULL, NULL);
+	if (m_hrc) { wglDeleteContext(m_hrc); m_hrc = NULL; }
+}
+
+// ==================================================================== TEKSTURE
+UINT CGLRenderer::LoadTexture(char* fileName)
+{
+	UINT texID;
+	DImage img;
+	img.Load(CString(fileName));
+
+	if (img.Width() == 0 || img.Height() == 0)
+		AfxMessageBox(CString("Tekstura nije ucitana! ") + fileName);
+
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+
+	glGenTextures(1, &texID);
+	glBindTexture(GL_TEXTURE_2D, texID);
+
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);   // GL_CLAMP za logo
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+
+	glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+
+	gluBuild2DMipmaps(GL_TEXTURE_2D, GL_RGBA, img.Width(), img.Height(),
+		GL_BGRA_EXT, GL_UNSIGNED_BYTE, img.GetDIBBits());
+
+	return texID;
+}
+
+// ================================================================== MATERIJALI
+void CGLRenderer::SetMaterial(float diffuse[])
+{
+	float ambient[] = { diffuse[0] / 2, diffuse[1] / 2, diffuse[2] / 2, 1.0f };
+	float specular[] = { 1.0f, 1.0f, 1.0f, 1.0f };
+	float emission[] = { 0.0f, 0.0f, 0.0f, 1.0f };
+
+	glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, diffuse);
+	glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, ambient);
+	glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, specular);
+	glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, emission);
+	glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 64.0f);
+}
+
+void CGLRenderer::SetMaterialEx(float diffuse[], float shininess, bool bEmissive)
+{
+	float amb[] = { diffuse[0] * 0.25f, diffuse[1] * 0.25f, diffuse[2] * 0.25f, 1.0f };
+	float spec[] = { 1.0f, 1.0f, 1.0f, 1.0f };
+	float emis[] = { 0.0f, 0.0f, 0.0f, 1.0f };
+
+	if (bEmissive) {
+		emis[0] = diffuse[0] * 0.8f;
+		emis[1] = diffuse[1] * 0.8f;
+		emis[2] = diffuse[2] * 0.8f;
+	}
+
+	glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, diffuse);
+	glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, amb);
+	glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, spec);
+	glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, emis);
+	glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, shininess);
+}
+
+// ======================================================================= OSE
+void CGLRenderer::DrawAxes()
+{
+	glPushAttrib(GL_ENABLE_BIT | GL_CURRENT_BIT | GL_LINE_BIT);
+	glDisable(GL_LIGHTING);
+	glDisable(GL_TEXTURE_2D);
+	glLineWidth(2.0f);
+	glBegin(GL_LINES);
+	{
+		glColor3f(1, 0, 0); glVertex3f(0, 0, 0); glVertex3f(5, 0, 0);   // X
+		glColor3f(0, 1, 0); glVertex3f(0, 0, 0); glVertex3f(0, 5, 0);   // Y
+		glColor3f(0, 0, 1); glVertex3f(0, 0, 0); glVertex3f(0, 0, 5);   // Z
+	}
+	glEnd();
+	glPopAttrib();
+}
+
+// ==================================================================== KVADAR
+void CGLRenderer::DrawBox(float a, float b, float c)
+{
+	float aH = a / 2, bH = b / 2, cH = c / 2;
+
+	glBegin(GL_QUADS);
+	{
+		glNormal3f(0, 0, 1);                                        // napred
+		glTexCoord2d(0, 0); glVertex3f(-aH, -bH, cH);
+		glTexCoord2d(1, 0); glVertex3f(aH, -bH, cH);
+		glTexCoord2d(1, 1); glVertex3f(aH, bH, cH);
+		glTexCoord2d(0, 1); glVertex3f(-aH, bH, cH);
+
+		glNormal3f(0, 0, -1);                                       // nazad
+		glTexCoord2d(0, 0); glVertex3f(aH, -bH, -cH);
+		glTexCoord2d(1, 0); glVertex3f(-aH, -bH, -cH);
+		glTexCoord2d(1, 1); glVertex3f(-aH, bH, -cH);
+		glTexCoord2d(0, 1); glVertex3f(aH, bH, -cH);
+
+		glNormal3f(1, 0, 0);                                        // desno
+		glTexCoord2d(0, 0); glVertex3f(aH, -bH, cH);
+		glTexCoord2d(1, 0); glVertex3f(aH, -bH, -cH);
+		glTexCoord2d(1, 1); glVertex3f(aH, bH, -cH);
+		glTexCoord2d(0, 1); glVertex3f(aH, bH, cH);
+
+		glNormal3f(-1, 0, 0);                                       // levo
+		glTexCoord2d(0, 0); glVertex3f(-aH, -bH, -cH);
+		glTexCoord2d(1, 0); glVertex3f(-aH, -bH, cH);
+		glTexCoord2d(1, 1); glVertex3f(-aH, bH, cH);
+		glTexCoord2d(0, 1); glVertex3f(-aH, bH, -cH);
+
+		glNormal3f(0, -1, 0);                                       // dole
+		glTexCoord2d(0, 0); glVertex3f(-aH, -bH, -cH);
+		glTexCoord2d(1, 0); glVertex3f(aH, -bH, -cH);
+		glTexCoord2d(1, 1); glVertex3f(aH, -bH, cH);
+		glTexCoord2d(0, 1); glVertex3f(-aH, -bH, cH);
+
+		glNormal3f(0, 1, 0);                                        // gore
+		glTexCoord2d(0, 0); glVertex3f(-aH, bH, cH);
+		glTexCoord2d(1, 0); glVertex3f(aH, bH, cH);
+		glTexCoord2d(1, 1); glVertex3f(aH, bH, -cH);
+		glTexCoord2d(0, 1); glVertex3f(-aH, bH, -cH);
+	}
+	glEnd();
+}
+
+// ============================================ STRANA KOCKE + OKRUZENJE (skybox)
+void CGLRenderer::DrawCubeFace(double a, UINT texID)
+{
+	double aH = a / 2;
+	glColor3f(1, 1, 1);
+	glBindTexture(GL_TEXTURE_2D, texID);
+	glBegin(GL_QUADS);
+	{
+		glNormal3f(0, 0, 1);
+		glTexCoord2f(1, 0); glVertex3f(aH, aH, 0);
+		glTexCoord2f(0, 0); glVertex3f(-aH, aH, 0);
+		glTexCoord2f(0, 1); glVertex3f(-aH, -aH, 0);
+		glTexCoord2f(1, 1); glVertex3f(aH, -aH, 0);
+	}
+	glEnd();
+}
+
+void CGLRenderer::DrawEnvCube(double a)
+{
+	double aH = a / 2;
+	glPushMatrix();
+	{
+		glTranslated(0, aH, 0);                       // kocka "stoji" na podu
+
+		glPushMatrix(); glTranslated(0, 0, aH);                            DrawCubeFace(a, texA); glPopMatrix();
+		glPushMatrix(); glTranslated(0, 0, -aH); glRotated(180, 0, 1, 0);  DrawCubeFace(a, texA); glPopMatrix();
+		glPushMatrix(); glTranslated(-aH, 0, 0); glRotated(-90, 0, 1, 0);  DrawCubeFace(a, texA); glPopMatrix();
+		glPushMatrix(); glTranslated(aH, 0, 0);  glRotated(90, 0, 1, 0);   DrawCubeFace(a, texA); glPopMatrix();
+		glPushMatrix(); glTranslated(0, -aH, 0); glRotated(90, 1, 0, 0);   DrawCubeFace(a, texB); glPopMatrix();
+		glPushMatrix(); glTranslated(0, aH, 0);  glRotated(-90, 1, 0, 0);  DrawCubeFace(a, texB); glPopMatrix();
+	}
+	glPopMatrix();
+}
+
+// ========================================= VALJAK / POLA VALJKA (centar u KP)
+void CGLRenderer::DrawRoller(float r, float h, int n, bool bHalf)
+{
+	double hHalf = h / 2.0;
+	double step = bHalf ? PI / n : 2 * PI / n;
+
+	// ---------- DONJA BAZA (gleda se odozdo -> ugao RASTE) ----------
+	glNormal3f(0, -1, 0);
+	glBegin(GL_TRIANGLE_FAN);
+	{
+		glTexCoord2d(0.5, 0.5);
+		glVertex3d(0, -hHalf, 0);
+		for (int i = 0; i <= n; i++)
+		{
+			double a = i * step;
+			glTexCoord2d(0.5 + 0.5 * cos(a), 0.5 + 0.5 * sin(a));
+			glVertex3d(r * cos(a), -hHalf, r * sin(a));
+		}
+	}
+	glEnd();
+
+	// ---------- GORNJA BAZA (odozgo -> ugao OPADA) ----------
+	glNormal3f(0, 1, 0);
+	glBegin(GL_TRIANGLE_FAN);
+	{
+		glTexCoord2d(0.5, 0.5);
+		glVertex3d(0, hHalf, 0);
+		for (int i = n; i >= 0; i--)
+		{
+			double a = i * step;
+			glTexCoord2d(0.5 + 0.5 * cos(a), 0.5 + 0.5 * sin(a));
+			glVertex3d(r * cos(a), hHalf, r * sin(a));
+		}
+	}
+	glEnd();
+
+	// ---------- OMOTAC ----------
+	glBegin(GL_QUAD_STRIP);
+	{
+		for (int i = 0; i <= n; i++)
+		{
+			double a = i * step;
+			double s = (double)i / n;                  // KAST!
+			glNormal3d(cos(a), 0, sin(a));             // jedinicna, bez r
+			glTexCoord2d(s, 0); glVertex3d(r * cos(a), -hHalf, r * sin(a));
+			glTexCoord2d(s, 1); glVertex3d(r * cos(a), hHalf, r * sin(a));
+		}
+	}
+	glEnd();
+
+	// ---------- RAVNA STRANA PRESEKA (samo polovina) ----------
+	if (bHalf)
+	{
+		double dx = 2.0 * r / n;
+		glNormal3f(0, 0, -1);                          // telo je na +Z
+		glBegin(GL_QUAD_STRIP);
+		{
+			for (int i = 0; i <= n; i++)
+			{
+				double x = -r + i * dx;                // od -r ka +r (CCW sa -Z)
+				double s = (double)i / n;
+				glTexCoord2d(s, 0); glVertex3d(x, -hHalf, 0);
+				glTexCoord2d(s, 1); glVertex3d(x, hHalf, 0);
+			}
+		}
+		glEnd();
+	}
+}
+
+// ================================ ZARUBLJENA KUPA / VALJAK (donja baza u KP)
+void CGLRenderer::DrawCylinder(float r1, float r2, float h, int n, bool bCaps)
+{
+	double step = 2 * PI / n;
+	float l = (float)sqrt(h * h + (r1 - r2) * (r1 - r2));   // izvodnica
+
+	glBegin(GL_TRIANGLE_STRIP);
+	{
+		for (int i = 0; i <= n; i++)
+		{
+			double a = i * step;
+			float x = (float)cos(a), z = (float)sin(a);
+			float t = (float)i / n;
+
+			glNormal3f(x * h / l, (r1 - r2) / l, z * h / l);   // NAGNUTA normala
+
+			glTexCoord2f(t, 0); glVertex3f(r1 * x, 0, r1 * z);
+			glTexCoord2f(t, 1); glVertex3f(r2 * x, h, r2 * z);
+		}
+	}
+	glEnd();
+
+	if (!bCaps) return;
+
+	if (r2 > 0)                                   // gornja osnova
+	{
+		glNormal3f(0, 1, 0);
+		glBegin(GL_TRIANGLE_FAN);
+		{
+			glTexCoord2d(0.5, 0.5); glVertex3f(0, h, 0);
+			for (int i = n; i >= 0; i--)
+			{
+				double a = i * step, x = cos(a), z = sin(a);
+				glTexCoord2d(0.5 + 0.5 * x, 0.5 + 0.5 * z);
+				glVertex3f(r2 * (float)x, h, r2 * (float)z);
+			}
+		}
+		glEnd();
+	}
+
+	if (r1 > 0)                                   // donja osnova
+	{
+		glNormal3f(0, -1, 0);
+		glBegin(GL_TRIANGLE_FAN);
+		{
+			glTexCoord2d(0.5, 0.5); glVertex3f(0, 0, 0);
+			for (int i = 0; i <= n; i++)
+			{
+				double a = i * step, x = cos(a), z = sin(a);
+				glTexCoord2d(0.5 + 0.5 * x, 0.5 + 0.5 * z);
+				glVertex3f(r1 * (float)x, 0, r1 * (float)z);
+			}
+		}
+		glEnd();
+	}
+}
+
+// ================================================== CEV (samo omotac, bez baza)
+void CGLRenderer::DrawTube(float r1, float r2, float h, int n)
+{
+	DrawCylinder(r1, r2, h, n, false);
+}
+
+// ======================================================== PUNA KUPA (vrh na +Y)
+void CGLRenderer::DrawCone(float r, float h, int n)
+{
+	double step = 2 * PI / n;
+	double l = sqrt(h * h + r * r);
+
+	glNormal3f(0, -1, 0);                          // osnova
+	glBegin(GL_TRIANGLE_FAN);
+	{
+		glTexCoord2d(0.5, 0.5); glVertex3f(0, 0, 0);
+		for (int i = 0; i <= n; i++)
+		{
+			double a = i * step, x = cos(a), z = sin(a);
+			glTexCoord2d(0.5 + 0.5 * x, 0.5 + 0.5 * z);
+			glVertex3f(r * (float)x, 0, r * (float)z);
+		}
+	}
+	glEnd();
+
+	glBegin(GL_TRIANGLE_STRIP);                    // omotac
+	{
+		for (int i = 0; i <= n; i++)
+		{
+			double a = i * step, x = cos(a), z = sin(a), u = (double)i / n;
+			glNormal3f((float)(x * h / l), (float)(r / l), (float)(z * h / l));
+			glTexCoord2d(u, 0); glVertex3f(r * (float)x, 0, r * (float)z);
+			glTexCoord2d(u, 1); glVertex3f(0, h, 0);
+		}
+	}
+	glEnd();
+}
+
+// ====================================================== DISK (centar u KP)
+void CGLRenderer::DrawDisk(double R, double h, int n)
+{
+	DrawRoller((float)R, (float)h, n, false);
+}
+
+// =========================================== PRSTEN / DISK SA RUPOM (centar u KP)
+void CGLRenderer::DrawRing(double r1, double r2, double h, int n)
+{
+	double hHalf = h / 2;
+	double step = 2 * PI / n;
+
+	glNormal3f(0, 1, 0);                           // gornja strana
+	glBegin(GL_QUAD_STRIP);
+	{
+		for (int i = 0; i <= n; i++)
+		{
+			double a = i * step, x = cos(a), z = sin(a);
+			glVertex3f(r2 * x, hHalf, r2 * z);     // spoljasnja ivica
+			glVertex3f(r1 * x, hHalf, r1 * z);     // unutrasnja ivica
+		}
+	}
+	glEnd();
+
+	glNormal3f(0, -1, 0);                          // donja strana (obrnut smer)
+	glBegin(GL_QUAD_STRIP);
+	{
+		for (int i = n; i >= 0; i--)
+		{
+			double a = i * step, x = cos(a), z = sin(a);
+			glVertex3f(r2 * x, -hHalf, r2 * z);
+			glVertex3f(r1 * x, -hHalf, r1 * z);
+		}
+	}
+	glEnd();
+
+	glBegin(GL_QUAD_STRIP);                        // spoljasnji omotac
+	{
+		for (int i = 0; i <= n; i++)
+		{
+			double a = i * step, x = cos(a), z = sin(a);
+			glNormal3f(x, 0, z);                   // NAPOLJE
+			glVertex3f(r2 * x, -hHalf, r2 * z);
+			glVertex3f(r2 * x, hHalf, r2 * z);
+		}
+	}
+	glEnd();
+
+	glBegin(GL_QUAD_STRIP);                        // unutrasnji omotac (rupa)
+	{
+		for (int i = 0; i <= n; i++)
+		{
+			double a = i * step, x = cos(a), z = sin(a);
+			glNormal3f(-x, 0, -z);                 // KA OSI
+			glVertex3f(r1 * x, hHalf, r1 * z);     // obrnut redosled gore/dole
+			glVertex3f(r1 * x, -hHalf, r1 * z);
+		}
+	}
+	glEnd();
+}
+
+// ==================================================== TORUS (osa Y, XZ ravan)
+void CGLRenderer::DrawTorus(float R, float r, int nR, int nr)
+{
+	double stepU = 2 * PI / nR;                    // oko glavne ose
+	double stepV = 2 * PI / nr;                    // oko cevi
+
+	for (int i = 0; i < nR; i++)
+	{
+		double u0 = i * stepU;
+		double u1 = (i + 1) * stepU;
+
+		glBegin(GL_QUAD_STRIP);
+		{
+			for (int j = 0; j <= nr; j++)
+			{
+				double v = j * stepV;
+				double cv = cos(v), sv = sin(v);
+				double t = (double)j / nr;
+
+				glNormal3d(cv * cos(u1), sv, cv * sin(u1));
+				glTexCoord2d((double)(i + 1) / nR, t);
+				glVertex3d((R + r * cv) * cos(u1), r * sv, (R + r * cv) * sin(u1));
+
+				glNormal3d(cv * cos(u0), sv, cv * sin(u0));
+				glTexCoord2d((double)i / nR, t);
+				glVertex3d((R + r * cv) * cos(u0), r * sv, (R + r * cv) * sin(u0));
+			}
+		}
+		glEnd();
+	}
+}
+
+// ================================================= SFERA (spolja ili iznutra)
+void CGLRenderer::DrawSphere(float R, int nu, int nv, bool bInner)
+{
+	double stepU = 2 * PI / nu;                    // azimut
+	double stepV = PI / nv;                        // elevacija
+
+	for (int j = 0; j < nv; j++)
+	{
+		double v1 = -PI / 2 + j * stepV;
+		double v2 = -PI / 2 + (j + 1) * stepV;
+		double t1 = (double)j / nv;
+		double t2 = (double)(j + 1) / nv;
+
+		glBegin(GL_QUAD_STRIP);
+		{
+			for (int i = 0; i <= nu; i++)
+			{
+				double a = i * stepU;
+				double u = (double)i / nu;
+
+				float x1 = (float)(cos(v1) * cos(a));
+				float y1 = (float)sin(v1);
+				float z1 = (float)(cos(v1) * sin(a));
+
+				float x2 = (float)(cos(v2) * cos(a));
+				float y2 = (float)sin(v2);
+				float z2 = (float)(cos(v2) * sin(a));
+
+				if (!bInner)
+				{
+					glNormal3f(x1, y1, z1);
+					glTexCoord2d(u, t1); glVertex3f(R * x1, R * y1, R * z1);
+					glNormal3f(x2, y2, z2);
+					glTexCoord2d(u, t2); glVertex3f(R * x2, R * y2, R * z2);
+				}
+				else
+				{
+					glNormal3f(-x2, -y2, -z2);
+					glTexCoord2d(u, t2); glVertex3f(R * x2, R * y2, R * z2);
+					glNormal3f(-x1, -y1, -z1);
+					glTexCoord2d(u, t1); glVertex3f(R * x1, R * y1, R * z1);
+				}
+			}
+		}
+		glEnd();
+	}
+}
+
+// ============================================ SEDISTE (kutija + naslon), y=0 dno
+void CGLRenderer::DrawSeat(float w, float h, float d)
+{
+	float wHalf = w / 2.0f;
+	float dHalf = d / 2.0f;
+	float seatH = 0.28f * h;                       // visina sedalnog dela
+	float backD = 0.18f * d;                       // debljina naslona
+
+	// ----- sedalni deo: y 0..seatH -----
+	glBegin(GL_QUADS);
+	{
+		glNormal3f(0, 0, 1);
+		glVertex3f(-wHalf, 0, dHalf); glVertex3f(wHalf, 0, dHalf);
+		glVertex3f(wHalf, seatH, dHalf); glVertex3f(-wHalf, seatH, dHalf);
+
+		glNormal3f(0, 0, -1);
+		glVertex3f(wHalf, 0, -dHalf); glVertex3f(-wHalf, 0, -dHalf);
+		glVertex3f(-wHalf, seatH, -dHalf); glVertex3f(wHalf, seatH, -dHalf);
+
+		glNormal3f(1, 0, 0);
+		glVertex3f(wHalf, 0, dHalf); glVertex3f(wHalf, 0, -dHalf);
+		glVertex3f(wHalf, seatH, -dHalf); glVertex3f(wHalf, seatH, dHalf);
+
+		glNormal3f(-1, 0, 0);
+		glVertex3f(-wHalf, 0, -dHalf); glVertex3f(-wHalf, 0, dHalf);
+		glVertex3f(-wHalf, seatH, dHalf); glVertex3f(-wHalf, seatH, -dHalf);
+
+		glNormal3f(0, -1, 0);
+		glVertex3f(-wHalf, 0, -dHalf); glVertex3f(wHalf, 0, -dHalf);
+		glVertex3f(wHalf, 0, dHalf); glVertex3f(-wHalf, 0, dHalf);
+
+		glNormal3f(0, 1, 0);
+		glVertex3f(-wHalf, seatH, dHalf); glVertex3f(wHalf, seatH, dHalf);
+		glVertex3f(wHalf, seatH, -dHalf); glVertex3f(-wHalf, seatH, -dHalf);
+	}
+	glEnd();
+
+	// ----- naslon: y seatH..seatH+h, z -dHalf..-dHalf+backD -----
+	float z0 = -dHalf, z1 = -dHalf + backD;
+	float y0 = seatH, y1 = seatH + h;
+
+	glBegin(GL_QUADS);
+	{
+		glNormal3f(0, 0, 1);
+		glVertex3f(-wHalf, y0, z1); glVertex3f(wHalf, y0, z1);
+		glVertex3f(wHalf, y1, z1); glVertex3f(-wHalf, y1, z1);
+
+		glNormal3f(0, 0, -1);
+		glVertex3f(wHalf, y0, z0); glVertex3f(-wHalf, y0, z0);
+		glVertex3f(-wHalf, y1, z0); glVertex3f(wHalf, y1, z0);
+
+		glNormal3f(1, 0, 0);
+		glVertex3f(wHalf, y0, z1); glVertex3f(wHalf, y0, z0);
+		glVertex3f(wHalf, y1, z0); glVertex3f(wHalf, y1, z1);
+
+		glNormal3f(-1, 0, 0);
+		glVertex3f(-wHalf, y0, z0); glVertex3f(-wHalf, y0, z1);
+		glVertex3f(-wHalf, y1, z1); glVertex3f(-wHalf, y1, z0);
+
+		glNormal3f(0, -1, 0);
+		glVertex3f(-wHalf, y0, z0); glVertex3f(wHalf, y0, z0);
+		glVertex3f(wHalf, y0, z1); glVertex3f(-wHalf, y0, z1);
+
+		glNormal3f(0, 1, 0);
+		glVertex3f(-wHalf, y1, z1); glVertex3f(wHalf, y1, z1);
+		glVertex3f(wHalf, y1, z0); glVertex3f(-wHalf, y1, z0);
+	}
+	glEnd();
+}
+
+// ============================================================ SKLOP (primer)
+// Sablon hijerarhije: osnova -> stub -> teleskop -> glava -> N delova u krug
+void CGLRenderer::DrawObject(float r, float h, int n, float alpha, float beta,
+	float gamma, float slide, int nParts)
+{
+	float siva[] = { 0.65f, 0.65f, 0.70f, 1.0f };
+	float crvena[] = { 0.90f, 0.15f, 0.15f, 1.0f };
+
+	// 1) osnova (valjak 1.2r x 0.25h, stoji na podu)
+	glDisable(GL_TEXTURE_2D);
+	SetMaterial(siva);
+	glPushMatrix();
+	{
+		glTranslatef(0, 0.125f * h, 0);
+		DrawRoller(1.2f * r, 0.25f * h, n, false);
+	}
+	glPopMatrix();
+
+	// 2) nepokretni stub (0.15r x 2h)
+	glEnable(GL_TEXTURE_2D);
+	glBindTexture(GL_TEXTURE_2D, texB);
+	glPushMatrix();
+	{
+		glTranslatef(0, 1.25f * h, 0);
+		DrawRoller(0.15f * r, 2.0f * h, n, false);
+	}
+	glPopMatrix();
+
+	// 3) klizni (teleskopski) stub - pomeraj slide*h
+	glPushMatrix();
+	{
+		glTranslatef(0, (3.0f + slide) * h, 0);
+		DrawRoller(0.10f * r, 2.0f * h, n, false);
+	}
+	glPopMatrix();
+
+	// 4) glava + sve sto nosi (nagib gamma, rotacija alpha) - NIJE u push/pop grani
+	glPushMatrix();
+	{
+		glTranslatef(0, (4.075f + slide) * h, 0);
+		glRotatef(gamma, 0, 0, 1);          // nagib u vertikalnoj ravni
+		glRotatef(alpha, 0, 1, 0);          // okretanje oko svoje ose
+
+		glDisable(GL_TEXTURE_2D);
+		SetMaterial(crvena);
+		DrawRing(0.15f * r, r, 0.15f * h, n);
+
+		// 5) nParts delova ravnomerno u krug
+		for (int i = 0; i < nParts; i++)
+		{
+			glPushMatrix();
+			{
+				glRotatef(i * 360.0f / nParts, 0, 1, 0);   // 2. na svoje mesto
+				glTranslatef(0.95f * r, -0.075f * h, 0);   // 1. odmakni od ose
+				glRotatef(beta, 0, 0, 1);                  // sopstveni nagib
+				DrawSeat(0.42f * r, 0.40f * r, 0.36f * r);
+			}
+			glPopMatrix();
+		}
+	}
+	glPopMatrix();
+
+	glEnable(GL_TEXTURE_2D);
+}
+
+// ===================================================================== KAMERA
+void CGLRenderer::CalculatePosition()
+{
+	double a = TO_RAD(viewAngleXY);      // elevacija
+	double b = TO_RAD(viewAngleXZ);      // azimut
+
+	eyex = centerx + viewR * cos(a) * cos(b);
+	eyey = centery + viewR * sin(a);     // PAZI: sin, i to na eyeY!
+	eyez = centerz + viewR * cos(a) * sin(b);
+}
+
+void CGLRenderer::RotateView(double dXY, double dXZ)
+{
+	viewAngleXY += dXY;
+	viewAngleXZ += dXZ;
+
+	if (viewAngleXY > 89) viewAngleXY = 89;
+	if (viewAngleXY < -89) viewAngleXY = -89;
+
+	CalculatePosition();
+}
+
+void CGLRenderer::ZoomView(bool zoomIn)
+{
+	viewR += zoomIn ? -0.5 : 0.5;        // korak IZ TEKSTA
+
+	if (viewR < 1) viewR = 1;
+	if (viewR > 50) viewR = 50;          // ako si u prostoriji r=5 -> limit 4!
+
+	CalculatePosition();
+}
