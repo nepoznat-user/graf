@@ -1,0 +1,72 @@
+Changes savedDismiss this notification
+Spot (usmereno) — dodatak, kad zadatak traži reflektor
+// w = 0 → DIREK// w = 1 → POZICIONO (sijalica) CIONO (sunce),
+float dir[] = { 0, 0, 1, 0 };   // w = 0 → DIREKCIONO (sunce), (x,y,z) je PRAVAC
+float poz[] = { 0, 5, -10, 1 }; // w = 1 → POZICIONO (sijalica), (x,y,z) je TAČKA
+
+float dir[] = { 0, -1, 0 };               // pravac kupe (NIJE tačka, 3 komponente)
+glLightf (GL_LIGHT1, GL_SPOT_CUTOFF, 45.0);      // poluugao kupe, [0,90] ili 180
+glLightfv(GL_LIGHT1, GL_SPOT_DIRECTION, dir);
+glLightf (GL_LIGHT1, GL_SPOT_EXPONENT, 2.0);     // 0 = ravnomerno, veće = uži snop
+glLightf (GL_LIGHT1, GL_CONSTANT_ATTENUATION,  1.0);
+glLightf (GL_LIGHT1, GL_LINEAR_ATTENUATION,    0.0);
+glLightf (GL_LIGHT1, GL_QUADRATIC_ATTENUATION, 0.0);
+
+
+DrawScene:
+
+c
+glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+glLoadIdentity();
+gluLookAt(...);
+
+float pos[] = {0,0,1,0};
+glLightfv(GL_LIGHT0, GL_POSITION, pos);   // <-- posle kamere
+
+glDisable(GL_LIGHTING);                    // ose i pozadina bez svetla
+DrawAxes();
+DrawEnvCube(200);
+glEnable(GL_LIGHTING);
+
+glMaterialfv(GL_FRONT, GL_AMBIENT_AND_DIFFUSE, matBoja);
+glMaterialfv(GL_FRONT, GL_SPECULAR, belo);
+glMaterialf (GL_FRONT, GL_SHININESS, 64);
+DrawObjekat();
+
+glFlush();
+SwapBuffers(pDC->m_hDC);
+
+PrepareScene:
+
+c
+glClearColor(1,1,1,1);
+glEnable(GL_DEPTH_TEST);
+glEnable(GL_LIGHTING);
+glEnable(GL_LIGHT0);
+
+float amb[]  = {0.2f, 0.2f, 0.2f, 1.0f};
+float belo[] = {1.0f, 1.0f, 1.0f, 1.0f};
+glLightfv(GL_LIGHT0, GL_AMBIENT,  amb);
+glLightfv(GL_LIGHT0, GL_DIFFUSE,  belo);
+glLightfv(GL_LIGHT0, GL_SPECULAR, belo);
+
+float glob[] = {0.3f, 0.3f, 0.3f, 1.0f};
+glLightModelfv(GL_LIGHT_MODEL_AMBIENT, glob);
+
+teksture = LoadTexture("...");
+glEnable(GL_TEXTURE_2D);
+glLoadIdentity();
+Gde tačno u DrawScene staviti poziciju — 3 scenarija
+// (A) svetlo VEZANO ZA KAMERU (baterijska lampa iz oka posmatrača)
+glLightfv(GL_LIGHT0, GL_POSITION, pos);   // PRE gluLookAt
+
+gluLookAt(eyex, eyey, eyez, cx, cy, cz, 0,1,0);
+
+// (B) svetlo FIKSNO U SCENI (sunce, plafonska lampa) — 90% zadataka
+glLightfv(GL_LIGHT0, GL_POSITION, pos);   // POSLE gluLookAt
+
+// (C) svetlo VEZANO ZA OBJEKAT (sijalica unutar lampe koja se pomera)
+glPushMatrix();
+    glTranslated(...); glRotated(...);      // iste transformacije kao objekat
+    glLightfv(GL_LIGHT1, GL_POSITION, pos); // pozicija = lokalna, npr (0,0,0,1)
+glPopMatrix();
